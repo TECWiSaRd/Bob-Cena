@@ -164,7 +164,7 @@ class StreamServer:
         self.cfg = cfg
         self.hub = FrameHub(camera, cfg.fps)
         # Who may get in: the owner's BOB_STREAM_TOKEN plus any per-person, per-Wi-Fi tokens (access.py)
-        self.policy = policy or AccessPolicy(os.environ.get("BOB_STREAM_TOKEN", ""))
+        self.policy = policy or AccessPolicy(__import__("vault").secret("BOB_STREAM_TOKEN"))
         self.lockout = Lockout()
         self._seen_users: dict[str, float] = {}
         self.clients = 0
@@ -385,7 +385,7 @@ class StreamServer:
                         if left == 0 and right == 0:
                             server.controller.drive.stop()
                             return self._json({"output": ""})
-                        return self._json({"output": server.controller.manual(left, right, 0.4)})
+                        return self._json({"output": server.controller.manual(left, right, 0.4, by=self.user)})
                 except (ValueError, TypeError):
                     return self._json({"error": "bad request"}, 400)
                 self._send(404, b"not found", "text/plain")

@@ -80,48 +80,53 @@ class ControlToggles extends StatelessWidget {
       runSpacing: 8,
       alignment: all ? WrapAlignment.start : WrapAlignment.center,
       children: [
-        TogglePill(
-          key: const Key('toggle-ai'),
-          label: 'AI thinking',
-          icon: Icons.psychology,
-          selected: s.aiOn,
-          onChanged: (v) =>
-              flip(context, {'auto': v}, v ? '/resume' : '/pause'),
-        ),
-        TogglePill(
-          key: const Key('toggle-follow'),
-          label: 'Follow me',
-          icon: Icons.directions_walk,
-          selected: s.following,
-          onChanged: (v) =>
-              flip(context, {'follow': v}, v ? '/follow 30' : '/follow off'),
-        ),
+        if (s.may('pause') && s.may('resume'))
+          TogglePill(
+            key: const Key('toggle-ai'),
+            label: 'AI thinking',
+            icon: Icons.psychology,
+            selected: s.aiOn,
+            onChanged: (v) =>
+                flip(context, {'auto': v}, v ? '/resume' : '/pause'),
+          ),
+        if (s.may('follow'))
+          TogglePill(
+            key: const Key('toggle-follow'),
+            label: 'Follow me',
+            icon: Icons.directions_walk,
+            selected: s.following,
+            onChanged: (v) =>
+                flip(context, {'follow': v}, v ? '/follow 30' : '/follow off'),
+          ),
         if (all) ...[
-          TogglePill(
-            key: const Key('toggle-sleep'),
-            label: 'Sleep',
-            icon: Icons.bedtime,
-            selected: s.sleeping,
-            onChanged: (v) =>
-                flip(context, {'sleep': v}, v ? '/sleep on' : '/sleep off'),
-          ),
-          TogglePill(
-            key: const Key('toggle-sound'),
-            label: 'Sound',
-            icon: s.soundOn ? Icons.volume_up : Icons.volume_off,
-            selected: s.soundOn,
-            onChanged: (v) =>
-                flip(context, {'muted': !v}, v ? '/unmute' : '/mute'),
-          ),
-          TogglePill(
-            key: const Key('toggle-camera'),
-            label: 'Camera',
-            icon: s.cameraOn ? Icons.videocam : Icons.videocam_off,
-            selected: s.cameraOn,
-            onChanged: (v) => flip(context, {
-              'camera': v ? 'on' : 'OFF',
-            }, v ? '/camera on' : '/camera off'),
-          ),
+          if (s.may('sleep'))
+            TogglePill(
+              key: const Key('toggle-sleep'),
+              label: 'Sleep',
+              icon: Icons.bedtime,
+              selected: s.sleeping,
+              onChanged: (v) =>
+                  flip(context, {'sleep': v}, v ? '/sleep on' : '/sleep off'),
+            ),
+          if (s.may('mute') && s.may('unmute'))
+            TogglePill(
+              key: const Key('toggle-sound'),
+              label: 'Sound',
+              icon: s.soundOn ? Icons.volume_up : Icons.volume_off,
+              selected: s.soundOn,
+              onChanged: (v) =>
+                  flip(context, {'muted': !v}, v ? '/unmute' : '/mute'),
+            ),
+          if (s.may('camera'))
+            TogglePill(
+              key: const Key('toggle-camera'),
+              label: 'Camera',
+              icon: s.cameraOn ? Icons.videocam : Icons.videocam_off,
+              selected: s.cameraOn,
+              onChanged: (v) => flip(context, {
+                'camera': v ? 'on' : 'OFF',
+              }, v ? '/camera on' : '/camera off'),
+            ),
           TogglePill(
             key: const Key('toggle-estop'),
             label: 'Emergency stop',
@@ -299,7 +304,9 @@ class _DriveTabState extends State<DriveTab> {
           ),
           Center(
             child: Text(
-              desktop
+              !s.may('drive')
+                  ? "Driving isn't allowed for you on this Bob (ask the owner). The emergency stop still works."
+                  : desktop
                   ? 'Drag the stick, or use W A S D / arrow keys. Space is the emergency stop.'
                   : 'Drag the stick to drive. He stops when you let go.',
               style: TextStyle(
@@ -519,10 +526,13 @@ class _ChatTabState extends State<ChatTab> {
             children: [
               Expanded(
                 child: TextField(
+                  key: const Key('chat-input'),
                   controller: _text,
                   onSubmitted: (_) => _send(),
-                  decoration: const InputDecoration(
-                    hintText: 'Say something to Bob, or a /command',
+                  decoration: InputDecoration(
+                    hintText: context.watch<AppState>().mayChat
+                        ? 'Say something to Bob, or a /command'
+                        : 'Talking to Claude is switched off for you; /commands still work',
                   ),
                 ),
               ),
@@ -720,8 +730,42 @@ class _MoreTabState extends State<MoreTab> {
           },
         ),
         const SizedBox(height: 4),
-        Text('Your Bobs', style: Theme.of(context).textTheme.titleMedium),
-        for (final p in s.profiles)
+        if (s.me != null)
+          ListTile(
+            key: const Key('my-profile'),
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.badge_outlined),
+            title: Text(
+              s.me!['owner'] == true
+                  ? 'You are the owner'
+                  : 'You are ${s.me!['person']}',
+            ),
+            subtitle: Text(
+              s.me!['owner'] == true
+                  ? 'No limits on this Bob.'
+                  : 'Some controls are hidden because your profile on this Bob does not allow them.',
+            ),
+          ),
+        Text(
+          s.oneBob ? 'Your Bob' : 'Your Bobs',
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        SwitchListTile(
+          key: const Key('one-bob-setting'),
+          contentPadding: EdgeInsets.zero,
+          title: const Text('One Bob only'),
+          subtitle: const Text(
+            'Hide the list of Bobs and the button to add another',
+          ),
+          value: s.oneBob,
+          onChanged: s.setOneBob,
+        ),
+        for (final p
+            in s.oneBob
+                ? s.profiles.where(
+                    (p) => p.fingerprint == s.profile?.fingerprint,
+                  )
+                : s.profiles)
           ListTile(
             key: Key('bob-${p.fingerprint.substring(0, 8)}'),
             contentPadding: EdgeInsets.zero,
@@ -734,12 +778,13 @@ class _MoreTabState extends State<MoreTab> {
             subtitle: Text('${p.host}:${p.port}'),
             onTap: () => s.switchTo(p.fingerprint),
           ),
-        OutlinedButton.icon(
-          key: const Key('add-bob'),
-          onPressed: s.startAddingBob,
-          icon: const Icon(Icons.add),
-          label: const Text('Add another Bob'),
-        ),
+        if (!s.oneBob)
+          OutlinedButton.icon(
+            key: const Key('add-bob'),
+            onPressed: s.startAddingBob,
+            icon: const Icon(Icons.add),
+            label: const Text('Add another Bob'),
+          ),
         ListTile(
           contentPadding: EdgeInsets.zero,
           title: Text('Paired with ${s.robotName}'),

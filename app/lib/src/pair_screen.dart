@@ -180,6 +180,17 @@ class _PairScreenState extends State<PairScreen> {
                   ),
                 ),
               ),
+            if (context.watch<AppState>().profiles.isEmpty)
+              SwitchListTile(
+                key: const Key('one-bob-toggle'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text("I'll only use one Bob"),
+                subtitle: const Text(
+                  'Keeps the app simple: no list of Bobs. You can change this later in More.',
+                ),
+                value: context.watch<AppState>().oneBob,
+                onChanged: _busy ? null : context.read<AppState>().setOneBob,
+              ),
             for (final b in _found)
               ListTile(
                 selected: _picked?.id == b.id,

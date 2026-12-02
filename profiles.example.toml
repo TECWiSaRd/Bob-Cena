@@ -1,0 +1,23 @@
+# Copy to profiles.toml on the Pi (next to config.toml) and change it there, then type /profile reload in Bob's console (manual 32).
+# profiles.toml is never copied by ./deploy.sh and never goes into git, so each Bob keeps his own.
+#
+# A person's name is their Pi login (shared console), or the name their app device was paired for (/pair NAME), or the name after
+# TOKEN_ for a dashboard token. Case doesn't matter. The owner (the account Bob runs as) is never limited.
+
+[everyone]                        # anyone who has no section of their own
+deny = ["shutdown", "set", "calibrate", "trim", "minduty", "speed", "model", "update", "face"]
+max_speed = 0.6                   # 0-1: a ceiling under Bob's own /speed cap; it can only make him slower
+daily_usd = 1.00                  # Claude spending per person per day (0 = no limit)
+
+[person.kai]
+max_speed = 0.35
+deny = ["shutdown", "set", "calibrate", "trim", "minduty", "speed", "model", "update", "face", "music", "goto"]
+claude_model = "haiku"            # faster and cheaper for a chatty nine-year-old
+daily_usd = 0.50
+api_key = "ANTHROPIC_API_KEY_KAI" # Kai's family's own key: python3 vault.py set ANTHROPIC_API_KEY_KAI
+about = "Kai is 9 and loves dinosaurs. Keep it simple, kind and short."
+goal = "Play hide and seek, and tell dinosaur facts."
+
+[person.sam]                      # Sam may only make Bob talk, make sounds and dance; no chatting with Claude
+commands = ["say", "sound", "dance", "color"]
+chat = false

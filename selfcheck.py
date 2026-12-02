@@ -113,8 +113,19 @@ def run_checks(ctrl, base: Path, run=_run, read=_read, which=shutil.which) -> li
             add(OK, "stream", f"on {host}:{port}, password protected; dashboard {'on' if st.dashboard_enabled else 'off'}; "
                               f"tokens that work now: {', '.join(sorted(st.policy.valid()))}")
 
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        add(FAIL, "claude", "no ANTHROPIC_API_KEY: Bob can move when driven, but can't think")
+    import vault
+    where = vault.describe()
+    if vault.active() is not None:
+        add(OK, "secrets", "in the encrypted vault, sealed to this Pi")
+    elif "NOT open" in where:
+        add(FAIL, "secrets", where)
+    else:
+        add(WARN, "secrets", "in .env, in plain text: python3 vault.py migrate moves them into an encrypted vault (manual 33)")
+    problem = getattr(getattr(ctrl, "profiles", None), "problem", "")
+    if problem:
+        add(FAIL, "profiles", f"profiles.toml is broken ({problem}): only the owner can do anything until it is fixed")
+    if not vault.secret("ANTHROPIC_API_KEY"):
+        add(FAIL, "claude", "no ANTHROPIC_API_KEY (in the vault or .env): Bob can move when driven, but can't think")
     else:
         add(OK, "claude", f"key set; model {ctrl.cfg.brain.model}, effort {ctrl.cfg.brain.effort}"
                           + ("; AI paused" if not ctrl.controls.auto else ""))

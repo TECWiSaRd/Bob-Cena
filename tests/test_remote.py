@@ -64,7 +64,7 @@ class FakeCtrl:
         self.roles = getattr(self, "roles", []) + [role]
         return "ok: " + line if line.startswith("/say") else None
 
-    def manual(self, l, r, s, blocking=False):
+    def manual(self, l, r, s, blocking=False, by=None, **kw):
         self.manual_moves.append((l, r))
 
     def estop(self, source="console"):

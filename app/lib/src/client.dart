@@ -184,6 +184,9 @@ class BobClient {
   Future<void> drive(double left, double right) =>
       _json('POST', '/api/v1/drive', body: {'left': left, 'right': right});
 
+  /// Who this device is for on Bob, and what their profile lets them do: {"person", "owner", "profile": {...} or null}.
+  Future<Map<String, dynamic>> me() => _json('GET', '/api/v1/me');
+
   /// This device's Bluetooth key and the short id Bob knows it by (asked for over Wi-Fi, while paired).
   /// The map has "key", "device", "enabled" (is Bluetooth control switched on for Bob) and "name".
   Future<Map<String, dynamic>> bleKey() =>

@@ -157,6 +157,7 @@ class FakeController:
     def __init__(self):
         self.cfg = SimpleNamespace(radio=SimpleNamespace(name="Bob"))
         self.handled, self.moves, self.stops = [], [], 0
+        self.drivers = []                                                  # who each move was for (their profile limits it)
         self.drive = SimpleNamespace(stop=self._stop)
 
     def _stop(self):
@@ -166,8 +167,9 @@ class FakeController:
         self.handled.append((line, by, role))
         return "ok"
 
-    def manual(self, l, r, s):
+    def manual(self, l, r, s, by=None, **kw):
         self.moves.append((l, r))
+        self.drivers.append(by)
         return "moved"
 
 
@@ -301,8 +303,21 @@ class HttpsApiTests(unittest.TestCase):
         self.call("POST", "/api/v1/drive", {"left": 9, "right": -9}, token=token)
         self.call("POST", "/api/v1/drive", {"left": 0, "right": 0}, token=token)
         self.assertEqual(self.ctrl.moves, [(1.0, -1.0)])
+        self.assertEqual(self.ctrl.drivers, ["app:Test Mac"])                # the device's person, so their profile limits the move
         self.assertEqual(self.ctrl.stops, 1)
         self.assertEqual(self.call("POST", "/api/v1/drive", {"left": "x"}, token=token)[0], 400)
+
+    def test_me_says_who_the_device_is_for_and_what_their_profile_allows(self):
+        token = self.pair()[3]["token"]
+        self.assertEqual(self.call("GET", "/api/v1/me", token=token)[1], {"person": "Test Mac", "owner": True, "profile": None})
+        from profiles import Profiles
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "profiles.toml").write_text('[person."test mac"]\nmax_speed = 0.3\ndeny = ["music"]\n')
+            self.ctrl.profiles = Profiles(Path(d) / "profiles.toml", "adam")
+            body = self.call("GET", "/api/v1/me", token=token)[1]
+        self.assertEqual((body["person"], body["owner"]), ("Test Mac", False))
+        self.assertEqual((body["profile"]["max_speed"], body["profile"]["deny"]), (0.3, ["music"]))
+        self.assertEqual(self.call("GET", "/api/v1/me")[0], 401)
 
     def test_snapshot_and_stream_need_the_token_and_stop_when_unpaired(self):
         token = self.pair()[3]["token"]

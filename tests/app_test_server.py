@@ -8,6 +8,8 @@ stdout, one JSON object per line:
     stdin   handled  ->  stdout {"handled": [["/say hi", "app:Test Mac"]], "moves": [[0.5, 0.5]]}
     stdin   ble-rx HEX ->  stdout {"tx": ["HEX", ...]}                       one radio packet from the app, answered the way Bob's
                                                                             Bluetooth side would (blelink.BleCore on the same device list)
+    stdin   profile-file PATH        ->  {"ok": true}                       use this profiles.toml (profiles.Profiles), as Bob would
+    stdin   profile-allows NAME W..  ->  {"allows": {"W": true, ...}}       what Bob's own profile code decides for that person
     stdin   quit     ->  exits
 """
 import json
@@ -42,7 +44,7 @@ class FakeController:
         self.handled.append([line, by])
         return f"did {line}"
 
-    def manual(self, left, right, seconds):
+    def manual(self, left, right, seconds, by=None, **kw):
         self.moves.append([left, right])
         return "moved"
 
@@ -80,6 +82,14 @@ def main() -> None:
             print(json.dumps({"code": show_code(srv.pairing.new_code("test", person))}), flush=True)
         elif word == "handled":
             print(json.dumps({"handled": ctrl.handled, "moves": ctrl.moves}), flush=True)
+        elif word.startswith("profile-file "):
+            from profiles import Profiles
+            ctrl.profiles = Profiles(Path(word[len("profile-file "):]), "adam")
+            print(json.dumps({"ok": True, "problem": ctrl.profiles.problem}), flush=True)
+        elif word.startswith("profile-allows "):
+            name, *words = word.split()[1:]
+            prof = ctrl.profiles.for_person(name.lower())
+            print(json.dumps({"allows": {w: prof.allows(w) for w in words}, "chat": prof.chat}), flush=True)
         elif word.startswith("ble-rx "):
             replies = []
             for text in assembler.feed(bytes.fromhex(word[len("ble-rx "):])):

@@ -134,6 +134,15 @@ class ProfileStore {
     await prefs.remove(_oldKey); // the list is now the one place they live
   }
 
+  static const _oneBobKey = 'bob_one_bob_v1';
+
+  /// "I'll only use one Bob": the app hides the list of Bobs and the button to add another.
+  Future<bool> loadOneBob() async =>
+      (await SharedPreferences.getInstance()).getBool(_oneBobKey) ?? false;
+
+  Future<void> saveOneBob(bool value) async =>
+      (await SharedPreferences.getInstance()).setBool(_oneBobKey, value);
+
   static const _themeKey = 'bob_theme_mode_v1';
 
   /// Light, dark, or follow the device (the default).

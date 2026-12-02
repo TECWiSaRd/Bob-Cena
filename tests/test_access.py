@@ -193,7 +193,7 @@ class FakeController:
         self.handled.append((text, by))
         return "ok"
 
-    def manual(self, l, r, s):
+    def manual(self, l, r, s, by=None, **kw):
         self.moves.append((l, r))
         return "moving"
 

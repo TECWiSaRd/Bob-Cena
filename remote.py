@@ -385,7 +385,7 @@ class RemoteConsole:
                 if not all(math.isfinite(v) for v in raw):      # NaN would otherwise clamp to full speed
                     return
                 left, right = (max(-1.0, min(1.0, v)) for v in raw)
-                ctrl.manual(left, right, 0.6)
+                ctrl.manual(left, right, 0.6, by=client.name)            # their profile's speed and driving limits apply
         elif kind == "drive_stop":
             ctrl.drive.stop()
         elif kind == "leave_drive":

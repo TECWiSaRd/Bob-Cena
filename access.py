@@ -103,11 +103,14 @@ class AccessPolicy:
         self._refreshing = False
 
     @classmethod
-    def load(cls, env_path: Path, owner_token: str = "", **kw) -> "AccessPolicy":
+    def load(cls, env_path: Path, owner_token: str = "", vault_tokens: dict[str, str] | None = None, **kw) -> "AccessPolicy":
+        """People's tokens and their networks from .env, plus the tokens kept in the encrypted vault (TOKEN_<NAME>; the vault wins)."""
         try:
             text = env_path.read_text()
         except OSError:
             text = ""
+        if vault_tokens:
+            text += "\n" + "\n".join(f"{k}={v}" for k, v in vault_tokens.items() if k.startswith("TOKEN_"))
         tokens, wifi, problems = parse_env(text)
         for p in problems:
             log.warning("Dashboard access: %s", p)

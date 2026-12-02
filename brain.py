@@ -20,6 +20,8 @@ from pathlib import Path
 
 import anthropic
 
+import vault
+
 from change import ChangeGate, small
 from hardware import SOUNDS, Audio, Camera, Drive, clamp
 
@@ -326,9 +328,10 @@ class Controls:
     def asleep(self) -> bool:
         return bool(self.sleep and self.sleep.asleep())
 
-    def post(self, message: str) -> None:
+    def post(self, message: str, person: str | None = None) -> None:
+        """A message for Claude. `person` is who said it (profiles.person_for), so the answer follows their profile."""
         with self._lock:
-            self._inbox.append(message)
+            self._inbox.append((message, person))
         if self.sleep:
             self.sleep.poke()
         self.wake.set()
@@ -349,10 +352,14 @@ class Controls:
         with self._lock:
             return bool(self._inbox or self._radio_inbox)
 
-    def take_inbox(self) -> list[str]:
+    def take_inbox_from(self) -> list[tuple[str, str | None]]:
+        """The waiting messages with who said each one, and empty the inbox."""
         with self._lock:
             msgs, self._inbox = self._inbox, []
         return msgs
+
+    def take_inbox(self) -> list[str]:
+        return [m for m, _ in self.take_inbox_from()]
 
 
 def _write_json_atomically(path: Path, obj) -> None:
@@ -444,9 +451,14 @@ def _image_block(jpeg: bytes) -> dict:
 class Brain(threading.Thread):
     def __init__(self, cfg, controls: Controls, memory: Memory,
                  drive: Drive, camera: Camera, audio: Audio, radio=None, follower=None, people=None, music=None, index=None, home=None,
-                 sleep_cfg=None, faces=None, colors=None, name: str = "Bob"):
+                 sleep_cfg=None, faces=None, colors=None, name: str = "Bob", profiles=None):
         super().__init__(name="brain", daemon=True)
         self.name_ = name or "Bob"
+        self.profiles = profiles                  # what each person may do (profiles.py); None = no profiles
+        self._tick_profile = None                 # the profile of the person this tick is answering, or None
+        self._tick_model = self._tick_effort = None
+        self._tick_client = None
+        self._clients: dict[str, object] = {}     # one API client per person's own key (vault secret name -> client)
         self.faces = faces
         self.colors = colors
         self.radio, self.follower, self.music = radio, follower, music
@@ -456,7 +468,8 @@ class Brain(threading.Thread):
         self.people = people or People(Path("/dev/null"))
         self.cfg, self.c, self.memory = cfg, controls, memory
         self.drive, self.camera, self.audio = drive, camera, audio
-        self.client = anthropic.Anthropic(max_retries=2, timeout=120)
+        self.client = anthropic.Anthropic(api_key=vault.secret("ANTHROPIC_API_KEY") or None, max_retries=2, timeout=120)
+        self._tick_client = self.client
         self.tools = build_tools(drive.cfg.max_move_seconds, radio.peer if radio else None, follower, music, recall=self.index is not None, home=self.home is not None,
                                 tag_search=bool(self.home and self.home.cfg.tags), colors=colors is not None, mecanum=getattr(drive, "mecanum", False))
         prompt = system_prompt(self.name_) + (RADIO_PROMPT.format(peer=radio.peer) if radio else "") + (MUSIC_PROMPT if music else "") + (RECALL_PROMPT if self.index else "") + (HOME_PROMPT if self.home else "")
@@ -529,10 +542,46 @@ class Brain(threading.Thread):
         return ((self.c.auto or self._stepping) and not self.halt.is_set()
                 and self._gen == self.c.stop_gen)
 
+    def _for_person(self, people: list[str | None]):
+        """Set up this tick for the person who spoke last (their model, effort, key, limits). Returns a reason to skip the tick, or None."""
+        self._tick_profile, self._tick_model, self._tick_effort, self._tick_client = None, self.cfg.model, self.cfg.effort, self.client
+        said = [p for p in people if p]
+        if self.profiles is None or not said:
+            return None
+        prof = self.profiles.for_person(said[-1])
+        self._tick_profile = prof
+        if prof.claude_model:
+            self._tick_model = MODEL_ALIASES.get(prof.claude_model.lower(), prof.claude_model)
+        if prof.claude_effort:
+            self._tick_effort = prof.claude_effort
+        if self.profiles.over_budget(prof):
+            return f"Sorry {prof.name}, I've used up today's thinking budget for you. Ask again tomorrow, or ask the owner."
+        if prof.api_key:
+            client = self._clients.get(prof.api_key)
+            if client is None:
+                key = vault.secret(prof.api_key)
+                if not key:
+                    log.warning("PROFILE %s names the key %s, but there is no such secret (python3 vault.py set %s)",
+                                prof.name, prof.api_key, prof.api_key)
+                    return f"Sorry {prof.name}, my key for you isn't set up yet. Ask the owner."
+                client = self._clients[prof.api_key] = anthropic.Anthropic(api_key=key, max_retries=2, timeout=120)
+            self._tick_client = client
+        return None
+
     def tick(self) -> None:
         self._gen = self.c.stop_gen
         self.c.ticks += 1
-        inbox = self.c.take_inbox()
+        pairs = self.c.take_inbox_from()
+        inbox = [m for m, _ in pairs]
+        skip = self._for_person([p for _, p in pairs])
+        if skip:
+            log.info("BOB  %s", skip)
+            self.c.chat.append(f"you ({self.name_}): {skip}")
+            try:
+                self.audio.say(skip)
+            except Exception:
+                pass
+            return
         frame = self.camera.capture_jpeg()
         if self.faces is not None and frame:
             try:
@@ -601,21 +650,24 @@ class Brain(threading.Thread):
         return out["resp"]
 
     def _request(self, messages):
+        model = self._tick_model or self.cfg.model
+        client = self._tick_client or self.client
         kwargs = dict(
-            model=self.cfg.model,
+            model=model,
             max_tokens=self.cfg.max_tokens,
             system=self.system,
             tools=self.tools,
             messages=messages,
-            output_config={"effort": self.cfg.effort},
+            output_config={"effort": self._tick_effort or self.cfg.effort},
         )
-        if self.cfg.fallbacks and self.cfg.model in FALLBACK_MODELS:
-            return self.client.beta.messages.create(
+        if self.cfg.fallbacks and model in FALLBACK_MODELS:
+            return client.beta.messages.create(
                 **kwargs, betas=["server-side-fallback-2026-07-01"], fallbacks="default")
-        return self.client.messages.create(**kwargs)
+        return client.messages.create(**kwargs)
 
     def _account(self, usage) -> None:
-        p_in, p_out, p_cw, p_cr = PRICES.get(self.cfg.model, PRICES["claude-opus-5-5"])
+        model = self._tick_model or self.cfg.model
+        p_in, p_out, p_cw, p_cr = PRICES.get(model, PRICES["claude-opus-5-5"])
         cost = (
             usage.input_tokens * p_in
             + usage.output_tokens * p_out
@@ -623,8 +675,10 @@ class Brain(threading.Thread):
             + (usage.cache_read_input_tokens or 0) * p_cr
         ) / 1e6
         self.c.cost += cost
+        if self.profiles is not None and self._tick_profile is not None:
+            self.profiles.add_spend(self._tick_profile.name, cost)          # toward that person's daily budget
         if self.c.usage is not None:
-            self.c.usage.record(self.cfg.model, usage.input_tokens, usage.output_tokens,
+            self.c.usage.record(model, usage.input_tokens, usage.output_tokens,
                                 usage.cache_creation_input_tokens or 0, usage.cache_read_input_tokens or 0, cost)
 
     def colors_report(self, which: str = "any") -> str:
@@ -663,6 +717,14 @@ class Brain(threading.Thread):
         if self.c.chat:
             lines.append("Recent conversation (oldest first):")
             lines += [f"  - {m}" for m in self.c.chat]
+        prof = self._tick_profile
+        if prof is not None and not prof.owner:
+            lines.append(f"You are answering {prof.name}." + (f" About {prof.name}: {prof.about}" if prof.about else "")
+                         + (f" While you talk with {prof.name}, your goal is: {prof.goal}" if prof.goal else "")
+                         + " Some of your tools may be switched off for them; if one says so, tell them kindly.")
+        elif prof is not None and (prof.about or prof.goal):
+            lines.append("You are answering the owner." + (f" About them: {prof.about}" if prof.about else "")
+                         + (f" Their goal for you: {prof.goal}" if prof.goal else ""))
         if inbox:
             lines.append("Operator says (reply out loud):")
             lines += [f'  - "{m}"' for m in inbox]
@@ -731,6 +793,10 @@ class Brain(threading.Thread):
     def _dispatch(self, name: str, a: dict):
         if not self._allowed():
             return "BLOCKED: the operator paused you. End your turn now.", True
+        prof = self._tick_profile
+        if prof is not None and not prof.allows_tool(name):
+            return (f"BLOCKED: {prof.name}'s profile doesn't allow that while you are answering them. "
+                    "Tell them kindly and carry on without it."), True
 
         if name == "stop":
             self.drive.stop()
@@ -755,6 +821,9 @@ class Brain(threading.Thread):
             else:
                 l, r = clamp(float(a["left"]), -1, 1), clamp(float(a["right"]), -1, 1)
             secs = clamp(float(a["seconds"]), 0.0, self.drive.cfg.max_move_seconds)
+            if prof is not None:                                               # their top speed, never above Bob's own cap
+                scale = prof.speed_scale(self.drive.speed_cap)
+                l, r, side = l * scale, r * scale, side * scale
             log.info("MOVE L=%+.2f R=%+.2f%s for %.1fs", l, r, f" strafe={side:+.2f}" if side else "", secs)
             ran = self.drive.move(l, r, secs, side) if side else self.drive.move(l, r, secs)
             if self.drive.estop.is_set():

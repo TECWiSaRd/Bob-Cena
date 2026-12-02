@@ -9,6 +9,9 @@ User=@USER@
 WorkingDirectory=@DIR@
 Environment=TERM=xterm-256color
 Environment=XDG_RUNTIME_DIR=/run/user/@UID@
+# The encrypted secret vault's key, sealed to this Pi (vault.py, manual 33): systemd unseals it for Bob at start. Nothing happens
+# if there is no vault yet. Needs systemd 254 or newer; older ones skip this line and Bob asks sudo instead.
+ImportCredential=bob-vault
 # Relaunches Bob after a crash; a clean /quit ends the session.
 ExecStart=/usr/bin/tmux new-session -d -s bob -x 120 -y 40 "until env BOB_SUPERVISED=1 @DIR@/.venv/bin/python @DIR@/bob.py; do echo 'Bob crashed - restarting in 3s'; sleep 3; done"
 ExecStop=/usr/bin/tmux send-keys -t bob "/quit" Enter

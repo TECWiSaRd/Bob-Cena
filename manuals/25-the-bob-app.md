@@ -23,6 +23,8 @@ The welcome uses the name you give when you pair (or "Adam" from a device called
 
 | Section | |
 |---|---|
+| **One Bob only** | a switch on the first setup screen (and in More): hides the list of Bobs and the button to add another |
+| **Your profile** | the More page says who you are on this Bob; switches your profile doesn't allow are hidden (manual 32) |
 | **Drive** (with a **Bluetooth** card for when there is no Wi-Fi: [manual 31](31-bluetooth-control.md)) | live camera, a thumb stick (or W A S D / arrows and Space = emergency stop on a Mac), a Slow switch, and two on/off switches: **AI thinking** and **Follow me** |
 | **Status** | what he's doing, what Claude has cost (this run, today, all time), the Pi's temperature, load, memory and power warnings, recent events |
 | **Chat** | the live log, and a box to talk to him or type a `/command` |

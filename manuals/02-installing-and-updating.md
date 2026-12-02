@@ -212,10 +212,10 @@ Bob's notes, the people he knows, your tuning and your passwords exist only on t
 your Mac:
 
 ```bash
-rsync -av adam@bob:~/bob/{memory.json,people.json,tuning.json,usage.json,.env} ~/Documents/bob-backup/
+rsync -av adam@bob:~/bob/{memory.json,people.json,tuning.json,usage.json,profiles.toml,config.local.toml} adam@bob:~/.config/bob/vault.json ~/Documents/bob-backup/
 ```
 
-Keep that backup folder private: it contains your API key.
+Keep that backup folder private. Once your secrets are in the vault (manual 33), `vault.json` is encrypted and `.env` holds no secrets; keep the vault's **recovery code** on paper, not with the backup. Before you move them, `.env` holds your API key in plain text: add it to the list above, and keep the folder private.
 
 ## Part 6: After a power cut or a crash
 

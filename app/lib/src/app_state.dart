@@ -53,6 +53,92 @@ class AppState extends ChangeNotifier {
   final BleTransport Function()
   _bleTransport; // the real Bluetooth radio, or a pretend one in tests
 
+  /// "I'll only use one Bob" (set on the first setup screen, and in More): the app hides the list of Bobs and the button to add another,
+  /// and pairing a Bob replaces the one before.
+  bool oneBob = false;
+
+  Future<void> setOneBob(bool value) async {
+    oneBob = value;
+    notifyListeners();
+    await _store.saveOneBob(value);
+  }
+
+  /// Who this device is for on Bob and what their profile allows (from /api/v1/me), or null before Bob has said.
+  Map<String, dynamic>? me;
+  int _pollsSinceMe = 0;
+
+  static const _always = {'estop', 'help', 'me'};
+  // The same alternative names as Bob's profiles.py (ALIASES): profiles_vs_python_test.dart checks they agree.
+  static const _aliases = {
+    'stop': 'estop',
+    'h': 'help',
+    '?': 'help',
+    'whoami': 'me',
+    'hush': 'pause',
+    'go': 'resume',
+    'auto': 'resume',
+    'tell': 'ask',
+    'colour': 'color',
+    'colors': 'color',
+    'colours': 'color',
+    'cam': 'camera',
+    'mic': 'listen',
+    'vault': 'secrets',
+    'bluetooth': 'ble',
+    'profiles': 'profile',
+    'cost': 'usage',
+    'fwd': 'drive',
+    'back': 'drive',
+    'left': 'drive',
+    'right': 'drive',
+    'move': 'drive',
+    'strafe': 'drive',
+  };
+
+  /// May this person use a command ("/sleep on", "sleep") or a feature ("drive")? The app uses this to hide what they can't use;
+  /// Bob checks every command anyway, the same way (profiles.py).
+  bool may(String command) {
+    final profile = me?['profile'];
+    if (me == null || me!['owner'] == true || profile is! Map) return true;
+    var word = command
+        .trim()
+        .replaceFirst(RegExp(r'^/'), '')
+        .split(RegExp(r'\s+'))
+        .first
+        .toLowerCase();
+    word = _aliases[word] ?? word;
+    if (_always.contains(word)) return true;
+    final deny = ((profile['deny'] as List?) ?? const []).map((e) => '$e');
+    if (deny.contains(word)) return false;
+    final allowed = ((profile['commands'] as List?) ?? const ['*']).map(
+      (e) => '$e',
+    );
+    return allowed.contains('*') || allowed.contains(word);
+  }
+
+  /// May this person talk to Claude?
+  bool get mayChat {
+    final profile = me?['profile'];
+    return me == null ||
+        me!['owner'] == true ||
+        profile is! Map ||
+        profile['chat'] != false;
+  }
+
+  Future<void> _refreshMe() async {
+    final c = client;
+    if (c == null) return;
+    try {
+      final m = await c.me();
+      if (identical(c, client)) {
+        me = m;
+        if (!_disposed) notifyListeners();
+      }
+    } catch (_) {
+      // An older Bob has no /me: everything stays shown, and Bob still refuses what isn't allowed.
+    }
+  }
+
   /// The Bluetooth link to Bob, once connected (for when there is no Wi-Fi). Drive, stop, commands and the emergency stop go through it
   /// while it is [usingBluetooth]; there is no camera over Bluetooth.
   BleLink? ble;
@@ -222,6 +308,7 @@ class AppState extends ChangeNotifier {
             orElse: () => profiles.first,
           );
     themeMode = await _store.loadThemeMode();
+    oneBob = await _store.loadOneBob();
     loading = false;
     if (profile != null) _connect(profile!);
     notifyListeners();
@@ -313,6 +400,7 @@ class AppState extends ChangeNotifier {
     }
     client?.close();
     client = BobClient.fromProfile(p);
+    me = null;
     revoked = false;
     problem = null;
     _failures = 0;
@@ -333,6 +421,7 @@ class AppState extends ChangeNotifier {
     } else {
       profiles.add(p);
     }
+    if (oneBob) profiles = [p]; // one Bob only: the new one replaces any other
     profile = p;
     addingBob = false;
     _bleKeyTried = false;
@@ -417,6 +506,11 @@ class AppState extends ChangeNotifier {
         unawaited(
           _fetchBleKeyQuietly(),
         ); // so Bluetooth is ready before there is no Wi-Fi
+        if (me == null || ++_pollsSinceMe >= 60) {
+          // and what this person may do, now and then (the owner may change their profile)
+          _pollsSinceMe = 0;
+          unawaited(_refreshMe());
+        }
       }
     } on BobApiException catch (e) {
       stale = session != _session || !identical(c, client);
@@ -538,6 +632,9 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> drive(double left, double right) async {
+    if (!may('drive') && (left != 0 || right != 0)) {
+      return; // driving isn't allowed for this person (stopping is always sent)
+    }
     final link = ble;
     if (link != null && link.ready) {
       try {

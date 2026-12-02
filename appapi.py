@@ -57,6 +57,12 @@ def server_proof(code: str, nonce: str, fingerprint: str, token: str) -> str:
     return _hmac(normalize_code(code), f"pair-server|{nonce}|{fingerprint}|{token}")
 
 
+def ble_vault_name(ident: str) -> str:
+    """Where a device's Bluetooth key is filed in the vault: by its short id, since device names can hold any character."""
+    from blecodec import short_id
+    return f"BLE_KEY:{short_id(ident)}"
+
+
 class DeviceStore:
     """Paired devices. Only a hash of each token is kept, so reading the file doesn't let you act as a device."""
 
@@ -132,24 +138,41 @@ class DeviceStore:
         return found
 
     def ble_key(self, ident: str) -> str | None:
-        """The key this device signs its Bluetooth messages with (made the first time it is asked for, kept with the device, gone when it is
-        unpaired). None if there is no such device."""
+        """The key this device signs its Bluetooth messages with (made the first time it is asked for, gone when it is unpaired). It is kept in
+        the encrypted vault when there is one (vault.py), else with the device in devices.json. None if there is no such device."""
+        import vault
         with self._lock:
             info = self.devices.get(ident)
             if info is None:
                 return None
+            v = vault.active()
+            if v is not None:
+                name = ble_vault_name(ident)
+                key = v.get(name) or info.pop("ble_key", None)
+                if not key:
+                    key = secrets.token_hex(32)
+                if v.get(name) != key:
+                    v.set(name, key)
+                    self._save()                                   # (a key that was still in devices.json has moved out of it)
+                return key
             if not info.get("ble_key"):
                 info["ble_key"] = secrets.token_hex(32)
                 self._save()
             return info["ble_key"]
+
+    def _ble_key_of(self, ident: str, info: dict) -> str | None:
+        import vault
+        v = vault.active()
+        return (v.get(ble_vault_name(ident)) if v is not None else None) or info.get("ble_key")
 
     def ble_lookup(self, short: str) -> tuple[str, str] | None:
         """(device, key) for the short id used in Bluetooth messages, or None. Only devices that were given a key can be found."""
         from blecodec import short_id
         with self._lock:
             for ident, info in self.devices.items():
-                if info.get("ble_key") and hmac.compare_digest(short_id(ident), str(short)):
-                    return ident, info["ble_key"]
+                key = self._ble_key_of(ident, info)
+                if key and hmac.compare_digest(short_id(ident), str(short)):
+                    return ident, key
         return None
 
     def principal_of(self, ident: str) -> Principal | None:
@@ -164,7 +187,11 @@ class DeviceStore:
                 return False
             del self.devices[hit]
             self._save()
-            return True
+        import vault
+        v = vault.active()
+        if v is not None:
+            v.delete(ble_vault_name(hit))                          # its Bluetooth key goes with it
+        return True
 
     def describe(self) -> list[str]:
         out = []
@@ -331,6 +358,14 @@ def handle_v1(h, server, method: str, url, query) -> None:
         return
     if path == "/status" and method == "GET":
         return h._json(server.status())
+    if path == "/me" and method == "GET":
+        # Who this device is for and what their profile lets them do, so the app can hide what they may not use (Bob still checks every command).
+        is_device = who in server.devices.devices
+        label = server.person_label(who) if is_device else str(who)
+        profiles = getattr(c, "profiles", None)
+        prof = profiles.for_request(f"app:{label}" if is_device else str(who), "dashboard") if profiles is not None else None
+        return h._json({"person": label, "owner": bool(prof.owner) if prof is not None else True,
+                        "profile": prof.as_dict() if prof is not None else None})
     if path == "/cmd" and method == "POST":
         body = _read_json(h)
         if body is not None:
@@ -350,7 +385,7 @@ def handle_v1(h, server, method: str, url, query) -> None:
         if left == 0 and right == 0:
             c.drive.stop()
             return h._json({"output": ""})
-        return h._json({"output": c.manual(left, right, 0.4)})
+        return h._json({"output": c.manual(left, right, 0.4, by=f"app:{server.person_label(who)}")})
     if path == "/ble" and method == "POST":
         if _read_json(h) is None:                                           # (the body must be read, or it spoils the next request on this connection)
             return

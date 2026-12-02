@@ -53,6 +53,8 @@ from microbit import MicroBit
 from startup import Stagger
 from usage import UsageLedger
 from update import Updater
+import vault
+from profiles import Profiles
 from sleepmode import SleepMode
 from alerts import Alerts, clear_running, mark_running
 from version import console_hash, describe as describe_version
@@ -93,6 +95,8 @@ Commands (text without a leading / is said to Bob; /ask TEXT makes him answer no
   /radio                Bluetooth link to the other robot: status. Also: log [n], say <text>, on|off, ai on|off
   /music                Bluetooth/AirPlay speaker: status. Also: play|pause|next|prev, vol N|up|down, pair [secs], devices, forget MAC, ai on|off
   /calibrate turn|straight|show  Bob measures his own turn rates / drift with the camera (add 'go' to run)
+  /me                   what your profile lets you do (/profile: owner only, everyone's; /profile reload after editing profiles.toml)
+  /secrets              owner only: where the secrets are kept (the encrypted vault, or .env) and their names; never the values
   /ble                  Bluetooth control from the Bob app (manual 31): is it running, who has been talking to him
   /dance [name] [secs]  a little dance that keeps him roughly in one spot: party, wiggle, spin or steps (/dance off stops it)
   /color follow COLOR   drive toward that colour until stopped (/color follow off, /stop, /estop); /color alone just looks
@@ -193,9 +197,11 @@ class Controller:
         self.quit = threading.Event()
         self._check_lock = threading.Lock()
         self.identity = Identity(getpass.getuser())          # the account Bob runs as is the owner
+        self.profiles = Profiles(BASE / "profiles.toml", self.identity.owner, spend_path=BASE / "profiles_spend.json")
+        log.info("%s", self.profiles.load())                  # what each person may do (manual 32)
         self.updater = Updater(BASE, channel=cfg.update.channel)
         self.local_config = BASE / "config.local.toml"       # where /set keeps what you change (read after config.toml at start)
-        self.alerts = Alerts(cfg.alerts, cfg.robot_name(), os.environ.get("HEARTBEAT_URL", ""), os.environ.get("NOTIFY_URL", ""), BASE)
+        self.alerts = Alerts(cfg.alerts, cfg.robot_name(), vault.secret("HEARTBEAT_URL"), vault.secret("NOTIFY_URL"), BASE)
         self._update_pending: dict[str, float] = {}
         self.restart_requested = False       # set by a confirmed /update: Bob quits and the service starts the new code
         self._staging_halt = threading.Event()      # set at shutdown so parts still waiting their turn never start
@@ -204,12 +210,14 @@ class Controller:
         self.drive_users: set[str] = set()            # who is driving by hand (/drive adds you, /drive all adds everyone attached)
         self._drive_lock = threading.RLock()
         self.gamepad = Gamepad(cfg.gamepad, self) if cfg.gamepad.enabled else None
+        if cfg.microbit.enabled and not cfg.microbit.key:
+            cfg.microbit.key = vault.secret("MICROBIT_KEY")          # moved to the vault by `vault.py migrate`
         self.microbit = MicroBit(cfg.microbit, self) if cfg.microbit.enabled else None
         self.ranger = RangeSensor(cfg.sensor, sim)
         self.drive = Drive(cfg.drive, sim, self.ranger)
         self.drive.on_estop = self.estop
         self.camera = Camera(cfg.camera, sim)
-        self.access = AccessPolicy.load(BASE / ".env", os.environ.get("BOB_STREAM_TOKEN", ""))
+        self.access = AccessPolicy.load(BASE / ".env", vault.secret("BOB_STREAM_TOKEN"), vault_tokens=vault.secrets_with_prefix("TOKEN_"))
         self.stream = StreamServer(cfg.stream, self.camera, self.access, base=BASE) if cfg.stream.enabled else None
         self.audio = Audio(cfg.audio, BASE / "sounds", sim, BASE / "voices", warm_up=not cfg.startup.stagger)
         self.listener = Listener(cfg.mic, self.heard, self.audio, self.drive)
@@ -227,7 +235,7 @@ class Controller:
         self._last_manual_event = float("-inf")
         self.index = Index(cfg.index, BASE)
         self.power = PowerControl(cfg.power, sim=sim)
-        self.home = Home(cfg.home, os.environ.get("HA_TOKEN", ""))
+        self.home = Home(cfg.home, vault.secret("HA_TOKEN"))
         self.home.wifi_reader = self.access.wifi
         self.home.on_event = lambda **kw: self.timeline.record("home", **kw)
         self.drive.on_event = lambda why: self.timeline.record("stop", reason=why)
@@ -258,13 +266,14 @@ class Controller:
                 self.color_follower = ColorFollower(cfg.colors, self.colors, self.camera, self.drive, ranger=self.ranger)
             except Exception as e:                     # no OpenCV or numpy: Bob works without colour finding
                 log.warning("Colour finding unavailable (%s)", e)
-        self.brain = Brain(cfg.brain, self.controls, self.memory, self.drive, self.camera, self.audio, self.radio, self.follower, self.people, self.music, self.index, self.home, sleep_cfg=cfg.sleep, faces=self.faces, colors=self.colors, name=cfg.robot_name())
+        self.brain = Brain(cfg.brain, self.controls, self.memory, self.drive, self.camera, self.audio, self.radio, self.follower, self.people, self.music, self.index, self.home, sleep_cfg=cfg.sleep, faces=self.faces, colors=self.colors, name=cfg.robot_name(),
+                           profiles=self.profiles)
         self.brain.timeline = self.timeline
 
     def _make_radio(self, rc):
         if not rc.enabled:
             return None
-        secret = os.environ.get("BOB_RADIO_SECRET", "")
+        secret = vault.secret("BOB_RADIO_SECRET")
         if len(secret) < 16:
             log.error("Radio disabled: set BOB_RADIO_SECRET in .env to a long random text (16+ characters), "
                       "the same on both robots")
@@ -1035,9 +1044,16 @@ class Controller:
             + (" | SIM" if self.drive.sim else "")
         )
 
-    def manual(self, left: float, right: float, seconds: float, blocking: bool = False, strafe: float = 0.0) -> str:
+    def manual(self, left: float, right: float, seconds: float, blocking: bool = False, strafe: float = 0.0, by: str | None = None) -> str:
+        """A move by hand. `by` is who asked (None = the owner at the console): their profile may forbid driving or lower the top speed."""
         if self.drive.estop.is_set():
             return "E-stop active - /clear first"
+        profile = self.profiles.for_request(by, "owner" if by is None else "dashboard")
+        if not profile.allows("drive"):
+            return f"driving isn't allowed for {profile.name} (their profile, manual 32)"
+        scale = profile.speed_scale(self.drive.speed_cap)
+        if scale < 1.0:
+            left, right, strafe = left * scale, right * scale, strafe * scale
         if self.color_follower is not None and self.color_follower.active:
             self.color_follower.stop("someone took over the driving")
         if self.dancer is not None and self.dancer.active:
@@ -1063,15 +1079,21 @@ class Controller:
         if not line:
             return None
         who = f"[{by}] " if by else ""
+        profile = self.profiles.for_request(by, role)
         if not line.startswith("/"):
+            if not profile.chat:
+                return f"talking to Claude isn't allowed for {profile.name} (their profile, manual 32)"
             log.info("YOU  %s%s", who, line)
             self.timeline.record("operator", text=line, by=by)
-            self.controls.post(f"{who}{line}")
+            self.controls.post(f"{who}{line}", person=self.profiles.person_for(by, role))
             return None if self.controls.auto else "queued for Bob - use /ask to get an answer now"
 
         cmd, _, arg = line[1:].partition(" ")
         arg = arg.strip()
         c = self.controls
+        if not profile.allows(cmd):
+            log.info("PROFILE %s may not use /%s", profile.name, cmd.lower())
+            return f"/{cmd.lower()} isn't allowed for {profile.name} (their profile, manual 32)"
         if cmd.lower() not in ("ask", "tell", "timeline", "search", "index"):   # /ask is recorded below; the rest would record themselves
             self.timeline.record("operator_command", cmd=cmd.lower(), arg=arg or None, by=by)
         if cmd.lower() in ("ask", "tell"):
@@ -1079,9 +1101,11 @@ class Controller:
                 return "usage: /ask <message> - Bob answers now, even while paused"
             if self.drive.estop.is_set():
                 return "E-stop active - /clear first"
+            if not profile.chat:
+                return f"talking to Claude isn't allowed for {profile.name} (their profile, manual 32)"
             log.info("YOU  %s%s", who, arg)
             self.timeline.record("operator", text=arg, by=by)
-            c.post(f"{who}{arg}")
+            c.post(f"{who}{arg}", person=self.profiles.person_for(by, role))
             if not c.auto:
                 c.step_once.set()
             return None
@@ -1130,6 +1154,22 @@ class Controller:
                 return self.color_command(arg)
             case "dance":
                 return self.dance_command(arg.lower().split())
+            case "me" | "whoami":
+                name = "the owner" if profile.owner else profile.name
+                return f"you are {name}: {profile.summary()}"
+            case "profile" | "profiles":
+                if role != "owner" or by is not None:
+                    return "only the owner can see everyone's profiles (/me shows yours)"
+                word = arg.lower()
+                if word == "reload":
+                    return self.profiles.load()
+                if word:
+                    return f"{word}: {self.profiles.for_person(word).summary()}"
+                return self.profiles.describe() + "\n(edit profiles.toml on the Pi, then /profile reload; manual 32)"
+            case "secrets" | "vault":
+                if role != "owner":
+                    return "only the owner can see where the secrets are kept"
+                return vault.describe() + " | change them on the Pi with: python3 vault.py (manual 33); values are never shown here"
             case "ble" | "bluetooth":
                 if not self.ble:
                     return "Bluetooth control is off ([ble] enabled = true in config.local.toml, and pip install bless; manual 31)"
@@ -1185,13 +1225,13 @@ class Controller:
                 return ("manual drive for EVERYONE attached right now: " if everyone else f"manual drive ({who} driving; others keep typing): ") + \
                     "WASD/arrows, SPACE stop, Q/ESC exit"
             case "fwd":
-                return self.manual(0.6, 0.6, secs(), blocking=True)
+                return self.manual(0.6, 0.6, secs(), blocking=True, by=by)
             case "back":
-                return self.manual(-0.6, -0.6, secs(), blocking=True)
+                return self.manual(-0.6, -0.6, secs(), blocking=True, by=by)
             case "left":
-                return self.manual(-0.6, 0.6, secs(0.5), blocking=True)
+                return self.manual(-0.6, 0.6, secs(0.5), blocking=True, by=by)
             case "right":
-                return self.manual(0.6, -0.6, secs(0.5), blocking=True)
+                return self.manual(0.6, -0.6, secs(0.5), blocking=True, by=by)
             case "strafe":
                 side, _, rest = arg.partition(" ")
                 if side.lower() not in ("left", "right"):
@@ -1200,7 +1240,7 @@ class Controller:
                     secs_ = float(rest) if rest.strip() else 0.8
                 except ValueError:
                     return "usage: /strafe left|right [secs]"
-                return self.manual(0.0, 0.0, secs_, blocking=True, strafe=-0.6 if side.lower() == "left" else 0.6)
+                return self.manual(0.0, 0.0, secs_, blocking=True, strafe=-0.6 if side.lower() == "left" else 0.6, by=by)
             case "move":
                 try:
                     nums = [float(x) for x in arg.split()]
@@ -1208,7 +1248,7 @@ class Controller:
                     nums = []
                 if len(nums) not in (3, 4):
                     return "usage: /move L R SECS [STRAFE]"
-                return self.manual(nums[0], nums[1], nums[2], blocking=True, strafe=nums[3] if len(nums) == 4 else 0.0)
+                return self.manual(nums[0], nums[1], nums[2], blocking=True, strafe=nums[3] if len(nums) == 4 else 0.0, by=by)
             case "motion":
                 c.motion_enabled = arg.lower() != "off"
                 return f"AI motion {'enabled' if c.motion_enabled else 'DISABLED'}"
@@ -1496,6 +1536,7 @@ def main() -> None:
     log.addHandler(fh)
     for noisy in ("httpx", "httpcore", "anthropic", "picamera2", "faster_whisper", "huggingface_hub", "hf_xet"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+    log.info("%s", vault.open_for_bob())                 # the encrypted secrets, if they have been moved there (manual 33)
 
     from console import LogBuffer
     logbuf = LogBuffer()          # the console and the phone dashboard both read recent lines from here

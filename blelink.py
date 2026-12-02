@@ -150,7 +150,7 @@ class BleCore:
             if left == 0 and right == 0:
                 c.drive.stop()
                 return []
-            said = c.manual(left, right, PULSE_S)
+            said = c.manual(left, right, PULSE_S, by=f"app:{self.label_of(ident)}")
             return [] if said.startswith("manual move") else [f"ERR {said[:80]}"]
         text = body[2:]                                                # "C <text>"
         out = self.run_command(text, by=f"app:{self.label_of(ident)}") or ""

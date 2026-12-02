@@ -2,6 +2,8 @@
 .env
 tuning.json
 config.local.toml
+profiles.toml
+profiles_spend.json
 memory.json
 certs/
 devices.json
