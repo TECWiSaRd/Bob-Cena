@@ -4,6 +4,11 @@
 # A person's name is their Pi login (shared console), or the name their app device was paired for (/pair NAME), or the name after
 # TOKEN_ for a dashboard token. Case doesn't matter. The owner (the account Bob runs as) is never limited.
 
+# Uncomment so Bob has no shared Anthropic key: each person's chats use their own key (ANTHROPIC_API_KEY_<NAME>, or their api_key below),
+# and Bob's own thinking uses the owner's (python3 vault.py set ANTHROPIC_API_KEY_<OWNER LOGIN IN CAPITALS>).
+# [claude]
+# per_person_keys_only = true
+
 [everyone]                        # anyone who has no section of their own
 deny = ["shutdown", "set", "calibrate", "trim", "minduty", "speed", "model", "update", "face"]
 max_speed = 0.6                   # 0-1: a ceiling under Bob's own /speed cap; it can only make him slower

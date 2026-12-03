@@ -15,8 +15,14 @@ One file on Bob, profiles.toml (next to config.toml; never copied by deploy.sh, 
     about = "Kai is 9 and loves dinosaurs. Keep it simple and kind."
     goal = "Play hide and seek."
 
+    [claude]
+    per_person_keys_only = true      # no shared Anthropic key at all: see below
+
 A person's section only needs what is different: everything else comes from [everyone]. The owner (the account Bob runs as) is never limited:
 his profile can only set the Claude settings, the key, `about` and `goal`.
+
+With per_person_keys_only, every chat uses the speaker's own key (their `api_key`, else ANTHROPIC_API_KEY_<NAME>), and Bob's own
+thinking (nobody speaking) uses the owner's. ANTHROPIC_API_KEY is never used. No key means a spoken "ask the owner" (or a quiet skip).
 
 What the words in `commands` / `deny` mean: any console command without its slash ("dance", "color", "music", "shutdown"...), plus
     drive   driving by hand (the app's stick, W A S D, /fwd /back /left /right /move /strafe /drive, Bluetooth), AND Claude moving while he answers them
@@ -27,6 +33,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 import tomllib
@@ -138,9 +145,15 @@ def _check(section: str, data: dict) -> dict:
     return out
 
 
+def default_key_name(person: str) -> str:
+    """The vault secret a person's Claude key is kept under unless their profile says otherwise: ANTHROPIC_API_KEY_KAI for kai."""
+    return "ANTHROPIC_API_KEY_" + (re.sub(r"[^A-Z0-9]+", "_", person.upper()).strip("_") or "PERSON")
+
+
 class Profiles:
     def __init__(self, path: Path | None, owner: str, clock=time.time, spend_path: Path | None = None):
         self.path, self.owner_name = (Path(path) if path else None), owner.lower()
+        self.per_person_keys_only = False        # [claude] per_person_keys_only: no shared Anthropic key at all
         self._clock = clock
         self._lock = threading.Lock()
         self.everyone = Profile()
@@ -157,12 +170,19 @@ class Profiles:
         with self._lock:
             if self.path is None or not self.path.exists():
                 self.everyone, self.people, self.problem = Profile(), {}, ""
+                self.per_person_keys_only = False
                 return "no profiles.toml: everyone may do what their role allows (manual 32)"
             try:
                 data = tomllib.loads(self.path.read_text())
                 for section in data:
-                    if section not in ("everyone", "person"):
-                        raise ValueError(f"unknown section [{section}]: use [everyone] and [person.NAME]")
+                    if section not in ("everyone", "person", "claude"):
+                        raise ValueError(f"unknown section [{section}]: use [everyone], [person.NAME] and [claude]")
+                claude = data.get("claude", {})
+                if not isinstance(claude, dict) or set(claude) - {"per_person_keys_only"}:
+                    raise ValueError("[claude] only has: per_person_keys_only = true or false")
+                keys_only = claude.get("per_person_keys_only", False)
+                if not isinstance(keys_only, bool):
+                    raise ValueError("[claude] per_person_keys_only should be true or false")
                 everyone = Profile(name="everyone", **_check("everyone", data.get("everyone", {})))
                 people = {}
                 for name, sect in (data.get("person") or {}).items():
@@ -171,7 +191,9 @@ class Profiles:
                     key = name.lower()
                     people[key] = replace(everyone, name=key, **_check(f"person.{name}", sect))
                 self.everyone, self.people, self.problem = everyone, people, ""
-                return f"profiles: everyone + {len(people)} people ({', '.join(sorted(people)) or 'none'})"
+                self.per_person_keys_only = keys_only
+                return (f"profiles: everyone + {len(people)} people ({', '.join(sorted(people)) or 'none'})"
+                        + ("; Claude keys: each person's own, no shared key" if keys_only else ""))
             except (OSError, ValueError, TypeError) as e:
                 self.problem = str(e)
                 log.error("profiles.toml is broken (%s): everyone but the owner is limited to the emergency stop until it is fixed", e)
@@ -204,11 +226,16 @@ class Profiles:
     def for_request(self, by: str | None, role: str = "owner") -> Profile:
         return self.for_person(self.person_for(by, role))
 
+    def key_name(self, profile: Profile) -> str:
+        """The vault secret holding this person's Anthropic key."""
+        return profile.api_key or default_key_name(profile.name)
+
     def describe(self) -> str:
         with self._lock:
             if self.problem:
                 return f"profiles.toml is BROKEN ({self.problem}): only the owner can do anything"
-            lines = [f"everyone: {self.everyone.summary()}"]
+            lines = ["Claude keys: each person's own (no shared key)" if self.per_person_keys_only else "Claude keys: the shared key, unless a person has their own"]
+            lines.append(f"everyone: {self.everyone.summary()}")
             lines += [f"{name}: {p.summary()}" for name, p in sorted(self.people.items())]
         return "\n".join(lines)
 

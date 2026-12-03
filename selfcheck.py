@@ -124,7 +124,16 @@ def run_checks(ctrl, base: Path, run=_run, read=_read, which=shutil.which) -> li
     problem = getattr(getattr(ctrl, "profiles", None), "problem", "")
     if problem:
         add(FAIL, "profiles", f"profiles.toml is broken ({problem}): only the owner can do anything until it is fixed")
-    if not vault.secret("ANTHROPIC_API_KEY"):
+    profs = getattr(ctrl, "profiles", None)
+    if profs is not None and profs.per_person_keys_only:
+        owner = profs.for_person("(owner)")
+        owner_key = profs.key_name(owner)
+        if vault.secret(owner_key):
+            add(OK, "claude", f"each person's own key (no shared key); Bob's own thinking uses the owner's ({owner_key})")
+        else:
+            add(WARN, "claude", f"each person's own key (no shared key), but the owner's {owner_key} isn't in the vault, so Bob can't think on his own "
+                                f"(python3 vault.py set {owner_key})")
+    elif not vault.secret("ANTHROPIC_API_KEY"):
         add(FAIL, "claude", "no ANTHROPIC_API_KEY (in the vault or .env): Bob can move when driven, but can't think")
     else:
         add(OK, "claude", f"key set; model {ctrl.cfg.brain.model}, effort {ctrl.cfg.brain.effort}"

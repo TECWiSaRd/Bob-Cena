@@ -280,3 +280,169 @@ class ClaudeForThem(Case):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeVault:
+    def __init__(self, values):
+        self.values = dict(values)
+        self.path = "fake"
+
+    def get(self, name, default=None):
+        return self.values.get(name, default)
+
+    def names(self):
+        return sorted(self.values)
+
+
+KEYS_ONLY = """
+[claude]
+per_person_keys_only = true
+
+[everyone]
+deny = ["shutdown"]
+
+[person.kai]
+claude_model = "haiku"
+
+[person."mary ann"]
+max_speed = 0.5
+
+[person.sam]
+api_key = "SAM_SECRET_KEY"
+
+[person.adam]
+claude_model = "opus"
+"""
+
+
+class NoSharedKey(Case):
+    """[claude] per_person_keys_only = true: everyone's chats use their own key, Bob's own thinking uses the owner's, and the shared key is never used."""
+
+    def setUp(self):
+        super().setUp()
+        import brain
+        import vault
+        self.built = []
+        real = brain.anthropic.Anthropic
+        brain.anthropic.Anthropic = lambda **kw: (self.built.append(kw["api_key"]), SimpleNamespace(api_key=kw["api_key"]))[1]
+        self.addCleanup(setattr, brain.anthropic, "Anthropic", real)
+        self.addCleanup(vault.set_active, None)
+        self.vault = vault
+
+    def controller(self, text=KEYS_ONLY, keys=None, shared="the-shared-key"):
+        c = OnTheController.controller(self)
+        c.profiles = self.profiles(text)
+        c.profiles.owner_name = c.identity.owner.lower()
+        c.brain.profiles = c.profiles
+        self.owner_key = profiles.default_key_name(c.profiles.owner_name)
+        values = {"ANTHROPIC_API_KEY": shared} if shared else {}
+        values.update(keys or {})
+        self.vault.set_active(FakeVault(values))
+        os.environ.pop("ANTHROPIC_API_KEY", None) if not shared else None
+        self.built.clear()
+        c.brain._clients.clear()
+        c.brain._global_client = None
+        return c, c.brain
+
+    def test_the_setting_is_read_and_checked(self):
+        self.assertTrue(self.profiles(KEYS_ONLY).per_person_keys_only)
+        self.assertFalse(self.profiles(GOOD).per_person_keys_only)
+        for bad in ('[claude]\nper_person_keys_only = "yes"\n', '[claude]\nshared = true\n', "claude = 1\n"):
+            self.assertTrue(self.profiles(bad).problem, bad)
+        self.assertIn("each person's own", self.profiles(KEYS_ONLY).describe())
+        self.assertIn("no shared key", self.profiles(KEYS_ONLY).load())
+
+    def test_a_persons_key_is_named_after_them_unless_their_profile_says_otherwise(self):
+        p = self.profiles(KEYS_ONLY)
+        self.assertEqual(p.key_name(p.for_person("kai")), "ANTHROPIC_API_KEY_KAI")
+        self.assertEqual(p.key_name(p.for_person("mary ann")), "ANTHROPIC_API_KEY_MARY_ANN")
+        self.assertEqual(p.key_name(p.for_person("sam")), "SAM_SECRET_KEY")
+        self.assertEqual(profiles.default_key_name("o'neil-jr"), "ANTHROPIC_API_KEY_O_NEIL_JR")
+
+    def test_a_friend_is_answered_with_their_own_key_and_the_shared_one_is_never_used(self):
+        c, b = self.controller(keys={"ANTHROPIC_API_KEY_KAI": "kai-key", "SAM_SECRET_KEY": "sam-key"})
+        self.assertIsNone(b._for_person(["kai"]))
+        self.assertEqual(b._tick_client.api_key, "kai-key")
+        self.assertEqual(b._tick_model, "claude-haiku-5-5")
+        self.assertIsNone(b._for_person(["sam"]))
+        self.assertEqual(b._tick_client.api_key, "sam-key")                       # a key named in their profile
+        self.assertEqual(self.built, ["kai-key", "sam-key"])
+        self.assertNotIn("the-shared-key", self.built)
+
+    def test_bobs_own_thinking_with_nobody_speaking_uses_the_owners_key_and_settings(self):
+        c, b = self.controller(keys={})
+        c.profiles.owner_name = c.identity.owner.lower()
+        self.vault.set_active(FakeVault({"ANTHROPIC_API_KEY": "the-shared-key", self.owner_key: "owner-key"}))
+        self.assertIsNone(b._for_person([None]))
+        self.assertEqual(b._tick_client.api_key, "owner-key")
+        self.assertIsNone(b._tick_profile)                                      # nobody is being answered: no limits or notes
+        self.assertEqual(b._tick_key, self.owner_key)
+        self.assertNotIn("the-shared-key", self.built)
+
+    def test_the_owner_speaking_uses_the_owners_key_too(self):
+        c, b = self.controller()
+        self.vault.set_active(FakeVault({self.owner_key: "owner-key"}))
+        self.assertIsNone(b._for_person([profiles.OWNER]))
+        self.assertEqual(b._tick_client.api_key, "owner-key")
+
+    def test_a_friend_with_no_key_is_told_and_nobody_elses_key_is_used(self):
+        c, b = self.controller()
+        self.vault.set_active(FakeVault({self.owner_key: "owner-key"}))
+        said = b._for_person(["kai"])
+        self.assertIn("key for you isn't set up", said)
+        self.assertFalse(b._skip_quiet)
+        self.assertEqual(self.built, [])                                         # neither the shared key nor the owner's was used for Kai
+
+    def test_with_no_owner_key_bobs_own_thinking_stops_quietly(self):
+        c, b = self.controller()
+        said = b._for_person([None])
+        self.assertTrue(b._skip_quiet)
+        self.assertIn(self.owner_key, said)
+        spoken = []
+        c.audio.say = lambda text: spoken.append(text)
+        captured = []
+        c.camera.capture_jpeg = lambda: captured.append(1) or None
+        b.tick()
+        self.assertEqual((spoken, captured), ([], []))                           # nothing said out loud, and no picture or API call spent
+
+    def test_the_shared_key_still_works_when_the_setting_is_off(self):
+        c, b = self.controller(text=GOOD, keys={})
+        self.assertIsNone(b._for_person([None]))
+        self.assertEqual(b._tick_key, "ANTHROPIC_API_KEY")
+        self.assertEqual(b._tick_client.api_key, "the-shared-key")
+        self.assertIsNone(b._for_person(["zoe"]))                                # no key of her own: the shared one
+        self.assertEqual(b._tick_client.api_key, "the-shared-key")
+
+    def test_with_no_key_at_all_bob_starts_and_says_so_instead_of_crashing(self):
+        c, b = self.controller(text=GOOD, shared="")
+        self.assertIsNone(b.client)
+        self.assertTrue(b._for_person(["zoe"]))                                  # told, not a crash
+        self.assertTrue(b._for_person([None]) and b._skip_quiet)
+
+    def test_a_friends_rejected_key_does_not_pause_bob_for_everyone(self):
+        c, b = self.controller(keys={"ANTHROPIC_API_KEY_KAI": "kai-key"})
+        c.controls.auto = True
+        spoken = []
+        c.audio.say = lambda text: spoken.append(text)
+        b._for_person(["kai"])
+        b._key_rejected()
+        self.assertTrue(c.controls.auto)                                          # still running
+        self.assertIn("kai", spoken[0].lower())
+        self.assertNotIn("ANTHROPIC_API_KEY_KAI", b._clients)                      # and the bad key is dropped, so a corrected one is picked up
+
+    def test_the_owners_rejected_key_pauses_the_ai_and_names_the_secret(self):
+        c, b = self.controller(keys={})
+        self.vault.set_active(FakeVault({self.owner_key: "owner-key"}))
+        c.controls.auto = True
+        b._for_person([None])
+        with self.assertLogs("bob.brain", level="ERROR") as logs:
+            b._key_rejected()
+        self.assertFalse(c.controls.auto)
+        self.assertIn(f"vault.py set {self.owner_key}", logs.output[0])
+
+    def test_spending_while_answering_a_friend_still_counts_toward_their_budget(self):
+        c, b = self.controller(keys={"ANTHROPIC_API_KEY_KAI": "kai-key"})
+        b._for_person(["kai"])
+        b._tick_model = "claude-haiku-5-5"
+        b._account(SimpleNamespace(input_tokens=1_000_000, output_tokens=0, cache_creation_input_tokens=0, cache_read_input_tokens=0))
+        self.assertGreater(c.profiles.spent_today("kai"), 0)

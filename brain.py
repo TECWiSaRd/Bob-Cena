@@ -21,6 +21,7 @@ from pathlib import Path
 import anthropic
 
 import vault
+from profiles import OWNER
 
 from change import ChangeGate, small
 from hardware import SOUNDS, Audio, Camera, Drive, clamp
@@ -468,8 +469,11 @@ class Brain(threading.Thread):
         self.people = people or People(Path("/dev/null"))
         self.cfg, self.c, self.memory = cfg, controls, memory
         self.drive, self.camera, self.audio = drive, camera, audio
-        self.client = anthropic.Anthropic(api_key=vault.secret("ANTHROPIC_API_KEY") or None, max_retries=2, timeout=120)
-        self._tick_client = self.client
+        self._global_client = None                # the shared-key client, made when first needed (never when each person has their own key)
+        self._tick_key = ""                       # the name of the secret this tick's key came from, for plain error messages
+        self._skip_quiet = False                  # this tick was skipped for a reason nobody needs to be told out loud
+        self._quiet_logged = -1e9
+        self._tick_client = None
         self.tools = build_tools(drive.cfg.max_move_seconds, radio.peer if radio else None, follower, music, recall=self.index is not None, home=self.home is not None,
                                 tag_search=bool(self.home and self.home.cfg.tags), colors=colors is not None, mecanum=getattr(drive, "mecanum", False))
         prompt = system_prompt(self.name_) + (RADIO_PROMPT.format(peer=radio.peer) if radio else "") + (MUSIC_PROMPT if music else "") + (RECALL_PROMPT if self.index else "") + (HOME_PROMPT if self.home else "")
@@ -498,8 +502,7 @@ class Brain(threading.Thread):
                 self.c.busy = True
                 self.tick()
             except anthropic.AuthenticationError:
-                log.error("Claude API key rejected - set ANTHROPIC_API_KEY in .env. AI paused.")
-                self.c.auto = False
+                self._key_rejected()
             except anthropic.RateLimitError:
                 log.warning("Rate limited by the API; backing off 20s")
                 delay = 20
@@ -542,31 +545,70 @@ class Brain(threading.Thread):
         return ((self.c.auto or self._stepping) and not self.halt.is_set()
                 and self._gen == self.c.stop_gen)
 
+    @property
+    def client(self):
+        """The client for the shared ANTHROPIC_API_KEY, or None when there isn't one."""
+        if self._global_client is None:
+            key = vault.secret("ANTHROPIC_API_KEY")
+            if not key:
+                return None
+            self._global_client = anthropic.Anthropic(api_key=key, max_retries=2, timeout=120)
+        return self._global_client
+
     def _for_person(self, people: list[str | None]):
-        """Set up this tick for the person who spoke last (their model, effort, key, limits). Returns a reason to skip the tick, or None."""
-        self._tick_profile, self._tick_model, self._tick_effort, self._tick_client = None, self.cfg.model, self.cfg.effort, self.client
+        """Set up this tick: the settings and key of the person who spoke last, or, when nobody spoke and there is no shared key, the owner's.
+
+        Returns a sentence saying why this tick can't go ahead (spoken to them, or only logged when `_skip_quiet` is set), or None."""
+        self._skip_quiet = False
+        self._tick_profile, self._tick_model, self._tick_effort = None, self.cfg.model, self.cfg.effort
+        self._tick_client, self._tick_key = None, ""
+        keys_only = bool(self.profiles is not None and self.profiles.per_person_keys_only)
         said = [p for p in people if p]
-        if self.profiles is None or not said:
-            return None
-        prof = self.profiles.for_person(said[-1])
-        self._tick_profile = prof
-        if prof.claude_model:
-            self._tick_model = MODEL_ALIASES.get(prof.claude_model.lower(), prof.claude_model)
-        if prof.claude_effort:
-            self._tick_effort = prof.claude_effort
-        if self.profiles.over_budget(prof):
+        prof = self.profiles.for_person(said[-1]) if self.profiles is not None and said else None
+        self._tick_profile = prof                       # their limits, notes and budget apply only while he answers them
+        who = prof or (self.profiles.for_person(OWNER) if keys_only else None)      # whose model, effort and key
+        if who is not None:
+            if who.claude_model:
+                self._tick_model = MODEL_ALIASES.get(who.claude_model.lower(), who.claude_model)
+            if who.claude_effort:
+                self._tick_effort = who.claude_effort
+        if prof is not None and self.profiles.over_budget(prof):
             return f"Sorry {prof.name}, I've used up today's thinking budget for you. Ask again tomorrow, or ask the owner."
-        if prof.api_key:
-            client = self._clients.get(prof.api_key)
+        if who is not None and (who.api_key or keys_only):
+            name = self.profiles.key_name(who)
+            client = self._clients.get(name)
             if client is None:
-                key = vault.secret(prof.api_key)
+                key = vault.secret(name)
                 if not key:
-                    log.warning("PROFILE %s names the key %s, but there is no such secret (python3 vault.py set %s)",
-                                prof.name, prof.api_key, prof.api_key)
+                    log.warning("PROFILE %s: no Anthropic key under the name %s (python3 vault.py set %s)", who.name, name, name)
+                    if prof is None:                    # nobody spoke: it is Bob's own thinking that has no key
+                        self._skip_quiet = True
+                        return f"I have no key to think on my own: the owner's key {name} isn't in the vault (python3 vault.py set {name})"
                     return f"Sorry {prof.name}, my key for you isn't set up yet. Ask the owner."
-                client = self._clients[prof.api_key] = anthropic.Anthropic(api_key=key, max_retries=2, timeout=120)
-            self._tick_client = client
+                client = self._clients[name] = anthropic.Anthropic(api_key=key, max_retries=2, timeout=120)
+            self._tick_client, self._tick_key = client, name
+            return None
+        self._tick_client, self._tick_key = self.client, "ANTHROPIC_API_KEY"
+        if self._tick_client is None:
+            self._skip_quiet = prof is None
+            return "Sorry, I have no key to think with. Ask the owner (python3 vault.py set ANTHROPIC_API_KEY)."
         return None
+
+    def _key_rejected(self) -> None:
+        """Anthropic said this tick's key is not valid. A friend's key is that friend's problem, not a reason to stop Bob for everyone."""
+        prof, name = self._tick_profile, self._tick_key or "ANTHROPIC_API_KEY"
+        self._clients.pop(name, None)
+        self._global_client = None if name == "ANTHROPIC_API_KEY" else self._global_client
+        if prof is not None and not prof.owner:
+            log.error("Claude rejected %s's key (%s). Replace it: python3 vault.py set %s, then restart Bob.", prof.name, name, name)
+            self.c.chat.append(f"you ({self.name_}): sorry {prof.name}, my key for you was rejected")
+            try:
+                self.audio.say(f"Sorry {prof.name}, my key for you was rejected. Ask the owner.")
+            except Exception:
+                pass
+            return
+        log.error("Claude rejected the key %s (expired or revoked?). Replace it: python3 vault.py set %s, then restart Bob. AI paused.", name, name)
+        self.c.auto = False
 
     def tick(self) -> None:
         self._gen = self.c.stop_gen
@@ -574,6 +616,11 @@ class Brain(threading.Thread):
         pairs = self.c.take_inbox_from()
         inbox = [m for m, _ in pairs]
         skip = self._for_person([p for _, p in pairs])
+        if skip and self._skip_quiet:
+            if time.monotonic() - self._quiet_logged > 600:                 # said in the log now and then, not every tick
+                log.warning("BOB can't think on his own: %s", skip)
+                self._quiet_logged = time.monotonic()
+            return
         if skip:
             log.info("BOB  %s", skip)
             self.c.chat.append(f"you ({self.name_}): {skip}")
@@ -652,6 +699,8 @@ class Brain(threading.Thread):
     def _request(self, messages):
         model = self._tick_model or self.cfg.model
         client = self._tick_client or self.client
+        if client is None:
+            raise RuntimeError("no Claude key for this tick")
         kwargs = dict(
             model=model,
             max_tokens=self.cfg.max_tokens,

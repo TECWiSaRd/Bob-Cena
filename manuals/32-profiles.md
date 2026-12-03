@@ -73,3 +73,20 @@ The emergency stop, `/help` and `/me` always work for everyone.
 3. Set `chat = false`: the app's chat box says chatting is off.
 4. Give them `daily_usd = 0.01`, talk to Bob from their phone twice: the second time Bob says the budget is used up.
 5. Break the file on purpose (a missing quote), `/profile reload`: they can only stop Bob; fix it and reload.
+
+## No shared key: everyone uses their own
+
+If you don't want one Anthropic key paying for everybody, add this to `profiles.toml`:
+
+```toml
+[claude]
+per_person_keys_only = true
+```
+
+Then:
+
+- A person's chats use **their own** key: the secret named in their `api_key`, or `ANTHROPIC_API_KEY_` plus their name in capitals (Kai: `ANTHROPIC_API_KEY_KAI`). Set it with `python3 vault.py set ANTHROPIC_API_KEY_KAI` (manual 33).
+- Bob's own thinking, when nobody is talking to him, uses **your** key (`ANTHROPIC_API_KEY_` plus your Pi login in capitals). With no key for you he stays quiet instead of thinking.
+- The shared `ANTHROPIC_API_KEY` is never used, and a friend with no key is told to ask you.
+- If a friend's key is refused, only that friend's chats stop (Bob tells them); if yours is refused, Bob's AI pauses and the log names the secret to replace.
+- `/check` shows whether your own key is in place.
