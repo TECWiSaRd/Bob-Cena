@@ -39,7 +39,7 @@ dependencies:
   nsd: ^5.0.1
   provider: ^6.1.5+1
   url_launcher: ^6.3.3
-  universal_ble: ^3.4.0
+  universal_ble: ^3.4.2
 
 dev_dependencies:
   flutter_test:
