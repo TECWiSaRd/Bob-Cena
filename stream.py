@@ -24,6 +24,7 @@ import ssl
 from pathlib import Path
 
 import appapi
+import pins
 from access import AccessPolicy, Lockout
 from version import __version__
 
@@ -176,6 +177,8 @@ class StreamServer:
         self.fingerprint = ""
         self.devices = appapi.DeviceStore(base / "devices.json" if base else None)
         self.pairing = None
+        self.pins = pins.PinStore(base / "pins.json" if base else None)            # PINs and who is switched in on a shared tablet
+        self.sessions = pins.Sessions(max(1.0, float(getattr(cfg, "tablet_lock_minutes", 5.0))) * 60)
         self.bonjour = None
         self._vitals: tuple[float, dict] = (0.0, {})
         self._events: tuple[float, list] = (0.0, [])

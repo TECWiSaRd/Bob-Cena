@@ -14,6 +14,9 @@ class BobApiException implements Exception {
   final int status;
   final String message;
   bool get unauthorized => status == 401;
+
+  /// A shared tablet that nobody is switched in on (or whose session ran out): show the lock screen.
+  bool get locked => status == 423;
   @override
   String toString() => message;
 }
@@ -48,6 +51,9 @@ class BobClient {
   /// True only for a client that is pairing: it has no pin yet and takes the first certificate it sees. A client made
   /// from a saved profile never does, even if its saved fingerprint were empty.
   final bool trustOnFirstUse;
+
+  /// On a shared tablet: the session of whoever has switched in with their PIN (null = locked). Sent with every request.
+  String? session;
 
   /// The fingerprint of the certificate seen on the first connection (used while pairing).
   String? seenFingerprint;
@@ -99,6 +105,7 @@ class BobClient {
     if (auth && token != null) {
       req.headers.set('Authorization', 'Bearer $token');
     }
+    if (auth && session != null) req.headers.set('X-Bob-Session', session!);
     if (body != null) {
       // Bob's server wants a Content-Length (Dart sends chunked bodies unless told the size).
       final bytes = utf8.encode(jsonEncode(body));
@@ -192,6 +199,42 @@ class BobClient {
   Future<Map<String, dynamic>> bleKey() =>
       _json('POST', '/api/v1/ble', body: {});
 
+  /// The people who can switch in on a shared tablet (everyone with a PIN).
+  Future<List<String>> people() async =>
+      (((await _json('GET', '/api/v1/people'))['people'] as List?) ?? const [])
+          .map((e) => '$e')
+          .toList();
+
+  /// Switch a shared tablet to [person] with their PIN. Remembers the session; returns the name as Bob writes it.
+  Future<String> switchPerson(String person, String pin) async {
+    final reply = await _json(
+      'POST',
+      '/api/v1/switch',
+      body: {'person': person, 'pin': pin},
+    );
+    session = reply['session']?.toString();
+    return (reply['person'] ?? person).toString();
+  }
+
+  /// Lock a shared tablet again (back to the profile picker).
+  Future<void> lock() async {
+    try {
+      await _json('POST', '/api/v1/lock', body: {});
+    } finally {
+      session = null;
+    }
+  }
+
+  /// Set or change your own PIN for shared tablets ([current] is needed to change one).
+  Future<void> setPin(String pin, {String? current}) => _json(
+    'POST',
+    '/api/v1/pin',
+    body: {
+      'pin': pin,
+      if (current != null && current.isNotEmpty) 'current': current,
+    },
+  );
+
   Future<void> unpair() => _json('POST', '/api/v1/unpair', body: {});
 
   /// Bob's camera, as a stream of JPEG pictures. Cancel the subscription to stop.
@@ -203,6 +246,7 @@ class BobClient {
           .openUrl('GET', _uri('/api/v1/stream'))
           .timeout(const Duration(seconds: 8));
       if (token != null) req.headers.set('Authorization', 'Bearer $token');
+      if (session != null) req.headers.set('X-Bob-Session', session!);
       final resp = await req.close().timeout(const Duration(seconds: 10));
       if (resp.statusCode != 200) {
         throw BobApiException(resp.statusCode, 'no video (${resp.statusCode})');

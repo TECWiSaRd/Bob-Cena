@@ -49,6 +49,7 @@ This folder has one manual for each part of Bob. Each manual is written so you c
 | 31 | [Bluetooth control](31-bluetooth-control.md) | driving Bob from the app without Wi-Fi |
 | 32 | [Profiles](32-profiles.md) | what each person may do: commands, speed, Claude, their own API key |
 | 33 | [The secret vault](33-secrets-vault.md) | keys and passwords encrypted and sealed to the Pi, with a recovery code |
+| 34 | [A shared tablet](34-shared-tablet.md) | one dashboard for everyone: a lock screen, and each person switches in with their PIN |
 
 Two more guides live in the main project folder:
 - [TRAINING_HEY_BOB.md](../TRAINING_HEY_BOB.md): training a better "Hey Bob" wake word.

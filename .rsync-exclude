@@ -34,3 +34,4 @@ __pycache__
 # made on the Mac for printing, or made again by the Pi
 /tags
 /sounds
+/pins.json

@@ -101,8 +101,9 @@ class DeviceStore:
     def _hash(token: str) -> str:
         return hashlib.sha256(token.encode()).hexdigest()
 
-    def add(self, name: str, by: str = "", principal: Principal | None = None) -> tuple[str, str]:
-        """(device id, token). The token is shown once and never stored. `principal` is the person it belongs to."""
+    def add(self, name: str, by: str = "", principal: Principal | None = None, shared: bool = False) -> tuple[str, str]:
+        """(device id, token). The token is shown once and never stored. `principal` is the person it belongs to; a `shared`
+        device (a tablet for everyone) belongs to nobody, and acts as whoever has switched in with their PIN (pins.py)."""
         name = " ".join(str(name).split())[:40] or "device"
         with self._lock:
             if len(self.devices) >= MAX_DEVICES:
@@ -112,7 +113,9 @@ class DeviceStore:
                 ident, n = f"{base} ({n})", n + 1
             token = secrets.token_urlsafe(32)
             self.devices[ident] = {"token_hash": self._hash(token), "created": self._clock(), "last_seen": None, "by": by}
-            if principal is not None:
+            if shared:
+                self.devices[ident]["shared"] = True
+            elif principal is not None:
                 self.devices[ident]["principal"] = principal.as_dict()
             self._save()
             return ident, token
@@ -175,6 +178,23 @@ class DeviceStore:
                     return ident, key
         return None
 
+    def is_shared(self, ident: str) -> bool:
+        with self._lock:
+            return bool(self.devices.get(ident, {}).get("shared"))
+
+    def set_shared(self, name: str, on: bool) -> str | None:
+        """Make a paired device a shared tablet (or a personal one again). The device's name, or None if there is no such device."""
+        with self._lock:
+            hit = next((k for k in self.devices if k.lower() == name.lower()), None)
+            if hit is None:
+                return None
+            if on:
+                self.devices[hit]["shared"] = True
+            else:
+                self.devices[hit].pop("shared", None)
+            self._save()
+            return hit
+
     def principal_of(self, ident: str) -> Principal | None:
         """The person a device belongs to, or None for a device paired before people were recorded."""
         with self._lock:
@@ -200,7 +220,9 @@ class DeviceStore:
                 seen = info.get("last_seen")
                 ago = "never used" if not seen else f"last used {max(0, int((self._clock() - seen) / 60))} min ago"
                 who = Principal.from_dict(info.get("principal"))
-                out.append(f"{ident} for {who.label if who else 'nobody yet (paired before people were recorded)'}, "
+                whose = "everyone (a shared tablet: people switch in with their PIN)" if info.get("shared") else \
+                    who.label if who else "nobody yet (paired before people were recorded)"
+                out.append(f"{ident} for {whose}, "
                            f"paired by {info.get('by') or '?'}, {ago}")
         return out
 
@@ -213,15 +235,17 @@ class Pairing:
         self._codes: dict[str, dict] = {}              # code -> {"expires", "by", "wrong"}
         self._lock = threading.Lock()
 
-    def new_code(self, by: str, principal: Principal | None = None) -> str:
-        """A one-time code. With a `principal`, it is an invite for that person: whoever uses it becomes them."""
+    def new_code(self, by: str, principal: Principal | None = None, shared: bool = False) -> str:
+        """A one-time code. With a `principal`, it is an invite for that person: whoever uses it becomes them. A `shared` code
+        pairs a tablet for everyone, which belongs to nobody (pins.py)."""
         code = "".join(secrets.choice(ALPHABET) for _ in range(CODE_LENGTH))
         with self._lock:
             self._purge()
             if len(self._codes) >= 3:                           # a few at a time is plenty
                 oldest = min(self._codes, key=lambda c: self._codes[c]["expires"])
                 del self._codes[oldest]
-            self._codes[code] = {"expires": self._clock() + CODE_LIFETIME, "by": by, "wrong": 0, "principal": principal}
+            self._codes[code] = {"expires": self._clock() + CODE_LIFETIME, "by": by, "wrong": 0, "principal": None if shared else principal,
+                                "shared": shared}
         return code
 
     def _purge(self) -> None:
@@ -251,7 +275,8 @@ class Pairing:
                 return None
             info = self._codes[match]
             person = info.get("principal")
-            if person is None and user and self.identity is not None:
+            shared = bool(info.get("shared"))
+            if person is None and user and self.identity is not None and not shared:
                 try:
                     person = self.identity.resolve(user)
                 except IdentityError as e:
@@ -260,11 +285,14 @@ class Pairing:
                     raise PairingRefused(f"{person.display} is a login on this Pi. Ask {self.identity.owner} (or {person.display}) "
                                          f"for an invite made for that name: /pair {person.display}")
             by = self._codes.pop(match)["by"]               # single use
-        ident, token = self.devices.add(device, by, person)
-        log.info("Device paired: %s for %s (code from %s)", ident, person.label if person else "nobody in particular", by)
+        ident, token = self.devices.add(device, by, person, shared=shared)
+        log.info("Device paired: %s for %s (code from %s)", ident,
+                 "everyone (shared tablet)" if shared else person.label if person else "nobody in particular", by)
         reply = {"token": token, "device": ident, "name": self.robot, "fingerprint": self.fingerprint,
                  "server_proof": server_proof(match, nonce, self.fingerprint, token)}
-        if person is not None:
+        if shared:
+            reply["shared"] = True
+        elif person is not None:
             reply["user"] = person.display
             reply["user_kind"] = person.kind
         return reply
@@ -324,6 +352,77 @@ def authenticate(h, server) -> str | None:
     return who
 
 
+SESSION_HEADER = "X-Bob-Session"
+
+
+def _locked_tablet(h, server, c, who: str, path: str, method: str):
+    """What a shared tablet may do while nobody is switched in: see Bob's state, pick a person, and stop him. False = carry on
+    with the request as usual; anything else means it has been answered."""
+    if path in ("/status", "/me", "/people", "/switch", "/lock"):
+        return False
+    if path == "/cmd" and method == "POST":
+        body = _read_json(h)
+        if body is None:
+            return None
+        cmd = str(body.get("cmd", "")).strip()
+        if cmd.lower() == "/estop":                                         # the emergency stop always works
+            return h._json({"output": server.run_command(cmd, by=f"app:{who}")})
+        return h._json({"error": "locked: choose who you are first", "locked": True}, 423)
+    if path == "/drive" and method == "POST":
+        body = _read_json(h)
+        if body is None:
+            return None
+        c.drive.stop()                                                      # stopping is always allowed; moving isn't
+        return h._json({"error": "locked: choose who you are first", "locked": True}, 423)
+    return h._json({"error": "locked: choose who you are first", "locked": True}, 423)
+
+
+def _switch(h, server, who: str, shared: bool):
+    """POST /switch {"person", "pin"}: switch a shared tablet to someone, after their PIN."""
+    ip = h.client_address[0]
+    if server.lockout.blocked(ip):
+        h.close_connection = True
+        return h._json({"error": "too many wrong tries: wait a minute"}, 429)
+    body = _read_json(h)
+    if body is None:
+        return None
+    if not shared:
+        return h._json({"error": "only a shared tablet switches between people (/pair shared)"}, 403)
+    person, pin = str(body.get("person", "")), str(body.get("pin", ""))
+    wait = server.pins.locked_for(person)
+    if wait > 0:
+        return h._json({"error": f"too many wrong PINs for {person}: try again in {int(wait // 60) + 1} min"}, 429)
+    display = server.pins.display(person)
+    if display is None or not server.pins.check(person, pin):
+        server.lockout.failed(ip)
+        log.info("Shared tablet %s: wrong PIN for %s", who, person or "?")
+        return h._json({"error": "that PIN isn't right"}, 403)
+    token = server.sessions.open(who, display)
+    log.info("Shared tablet %s: %s switched in", who, display)
+    return h._json({"session": token, "person": display, "lock_after": int(server.sessions.idle)})
+
+
+def _set_pin(h, server, person: str | None):
+    """POST /pin {"pin", "current"}: set or change your own PIN for shared tablets. Changing one needs the current PIN."""
+    body = _read_json(h)
+    if body is None:
+        return None
+    if not person:
+        return h._json({"error": "only a paired device that belongs to someone can set a PIN"}, 403)
+    if server.pins.has(person):
+        wait = server.pins.locked_for(person)
+        if wait > 0:
+            return h._json({"error": f"too many wrong PINs: try again in {int(wait // 60) + 1} min"}, 429)
+        if not server.pins.check(person, str(body.get("current", ""))):
+            return h._json({"error": "your current PIN isn't right"}, 403)
+    try:
+        server.pins.set(person, str(body.get("pin", "")), display=person)
+    except ValueError as e:
+        return h._json({"error": str(e)}, 400)
+    log.info("PIN set for %s (shared tablets)", person)
+    return h._json({"ok": True, "person": person})
+
+
 def handle_v1(h, server, method: str, url, query) -> None:
     """Route one /api/v1/... request."""
     path = url.path[len("/api/v1"):].rstrip("/") or "/"
@@ -356,20 +455,44 @@ def handle_v1(h, server, method: str, url, query) -> None:
     who = authenticate(h, server)
     if who is None:
         return
+    is_device = who in server.devices.devices
+    shared = is_device and server.devices.is_shared(who)
+    if shared:
+        # A tablet for everyone acts as whoever has switched in on it (pins.py); until someone does, it is locked.
+        label = server.sessions.check(who, h.headers.get(SESSION_HEADER, "").strip())
+    else:
+        label = server.person_label(who) if is_device else str(who)
+    if shared and label is None:
+        refused = _locked_tablet(h, server, c, who, path, method)
+        if refused is not False:
+            return
     if path == "/status" and method == "GET":
         return h._json(server.status())
     if path == "/me" and method == "GET":
         # Who this device is for and what their profile lets them do, so the app can hide what they may not use (Bob still checks every command).
-        is_device = who in server.devices.devices
-        label = server.person_label(who) if is_device else str(who)
         profiles = getattr(c, "profiles", None)
-        prof = profiles.for_request(f"app:{label}" if is_device else str(who), "dashboard") if profiles is not None else None
-        return h._json({"person": label, "owner": bool(prof.owner) if prof is not None else True,
-                        "profile": prof.as_dict() if prof is not None else None})
+        prof = None
+        if profiles is not None and label is not None:
+            prof = profiles.for_request(f"app:{label}" if is_device else str(who), "dashboard")
+        reply = {"person": label, "owner": bool(prof.owner) if prof is not None else not shared,
+                 "profile": prof.as_dict() if prof is not None else None}
+        if shared:
+            reply.update(shared=True, locked=label is None, lock_after=int(server.sessions.idle))
+        return h._json(reply)
+    if path == "/people" and method == "GET":
+        return h._json({"people": server.pins.people(), "lock_after": int(server.sessions.idle)})
+    if path == "/switch" and method == "POST":
+        return _switch(h, server, who, shared)
+    if path == "/lock" and method == "POST":
+        if _read_json(h) is None:
+            return
+        return h._json({"locked": server.sessions.close(who) if shared else False})
+    if path == "/pin" and method == "POST":
+        return _set_pin(h, server, label if is_device else None)
     if path == "/cmd" and method == "POST":
         body = _read_json(h)
         if body is not None:
-            h._json({"output": server.run_command(body.get("cmd", ""), by=f"app:{server.person_label(who)}")})
+            h._json({"output": server.run_command(body.get("cmd", ""), by=f"app:{label}")})
         return
     if path == "/drive" and method == "POST":
         body = _read_json(h)
@@ -385,12 +508,14 @@ def handle_v1(h, server, method: str, url, query) -> None:
         if left == 0 and right == 0:
             c.drive.stop()
             return h._json({"output": ""})
-        return h._json({"output": c.manual(left, right, 0.4, by=f"app:{server.person_label(who)}")})
+        return h._json({"output": c.manual(left, right, 0.4, by=f"app:{label}")})
     if path == "/ble" and method == "POST":
         if _read_json(h) is None:                                           # (the body must be read, or it spoils the next request on this connection)
             return
         if who not in server.devices.devices:                               # an older dashboard token has no device to give a key to
             return h._json({"error": "only a paired device can use Bluetooth"}, 403)
+        if shared:                                                          # Bluetooth messages can't say who has switched in
+            return h._json({"error": "a shared tablet can't use Bluetooth control"}, 403)
         from blecodec import RX, SERVICE, TX, short_id
         ble = getattr(c.cfg, "ble", None)
         return h._json({"key": server.devices.ble_key(who), "device": short_id(who), "service": SERVICE, "rx": RX, "tx": TX,
@@ -401,6 +526,9 @@ def handle_v1(h, server, method: str, url, query) -> None:
             return h._send(503, b"camera off or unavailable", "text/plain")
         return h._send(200, frame, "image/jpeg")
     if path == "/stream" and method == "GET":
+        session = h.headers.get(SESSION_HEADER, "").strip()
+        if shared:
+            return h._stream(still_ok=lambda: who in server.devices.devices and server.sessions.check(who, session) is not None)
         return h._stream(still_ok=lambda: who in server.devices.devices or server.policy.check(_bearer(h), strong=True) is not None)
     if path == "/unpair" and method == "POST":
         removed = server.devices.remove(who) if who in server.devices.devices else False

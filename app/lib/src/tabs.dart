@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import 'app_state.dart';
+import 'lock_screen.dart';
 import 'app_update.dart';
 import 'ble_panel.dart';
 import 'widgets.dart';
@@ -746,6 +747,32 @@ class _MoreTabState extends State<MoreTab> {
                   : 'Some controls are hidden because your profile on this Bob does not allow them.',
             ),
           ),
+        if (!s.sharedTablet || s.tabletPerson != null)
+          ListTile(
+            key: const Key('tablet-pin'),
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.pin_outlined),
+            title: const Text('Tablet PIN'),
+            subtitle: Text(
+              s.tabletPeople.contains(s.userName) || s.sharedTablet
+                  ? 'Change the PIN you use to switch in on a shared tablet'
+                  : 'Set a PIN so you can switch in on a shared tablet',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => setTabletPin(context, s),
+          ),
+        if (s.tabletPerson != null)
+          ListTile(
+            key: const Key('switch-person'),
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.switch_account_outlined),
+            title: Text('Switch person (now ${s.tabletPerson})'),
+            subtitle: const Text(
+              'Locks this tablet and shows everyone\'s names',
+            ),
+            onTap: s.lockTablet,
+          ),
+        const SizedBox(height: 8),
         Text(
           s.oneBob ? 'Your Bob' : 'Your Bobs',
           style: Theme.of(context).textTheme.titleMedium,
@@ -920,4 +947,62 @@ class UpdateCard extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Set or change your PIN for shared tablets: the current one first (if you might have one), then the new one twice.
+Future<void> setTabletPin(BuildContext context, AppState s) async {
+  final messenger = ScaffoldMessenger.of(context);
+  Future<bool> ask(
+    String title,
+    String subtitle,
+    Future<String?> Function(String) check,
+  ) async {
+    var ok = false;
+    await showDialog<void>(
+      context: context,
+      builder: (c) => PinDialog(
+        title: title,
+        subtitle: subtitle,
+        submit: (pin) async {
+          final problem = await check(pin);
+          ok = problem == null;
+          return problem;
+        },
+      ),
+    );
+    return ok;
+  }
+
+  String? first;
+  if (!await ask('New PIN', '4 to 8 digits', (p) async {
+    first = p;
+    return null;
+  })) {
+    return;
+  }
+  if (!context.mounted) return;
+  if (!await ask(
+    'New PIN',
+    'Type it again',
+    (p) async => p == first ? null : "They didn't match. Try again.",
+  )) {
+    return;
+  }
+  if (!context.mounted) return;
+  var problem = await s.setPin(first!);
+  if (problem != null && problem.contains('current PIN')) {
+    // They have one already: changing it needs the old one.
+    if (!context.mounted) return;
+    await ask('Your current PIN', 'To change it, type the old one', (p) async {
+      problem = await s.setPin(first!, current: p);
+      return problem;
+    });
+  }
+  messenger.showSnackBar(
+    SnackBar(
+      content: Text(
+        problem == null ? 'PIN saved.' : 'PIN not changed: $problem',
+      ),
+    ),
+  );
 }

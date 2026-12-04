@@ -10,6 +10,8 @@ stdout, one JSON object per line:
                                                                             Bluetooth side would (blelink.BleCore on the same device list)
     stdin   profile-file PATH        ->  {"ok": true}                       use this profiles.toml (profiles.Profiles), as Bob would
     stdin   profile-allows NAME W..  ->  {"allows": {"W": true, ...}}       what Bob's own profile code decides for that person
+    stdin   code-shared       ->  {"code": ...}                        a code that pairs a shared tablet (/pair shared)
+    stdin   pin NAME PIN      ->  {"ok": true}                         give NAME a PIN for shared tablets (as python3 pins.py set does)
     stdin   quit     ->  exits
 """
 import json
@@ -80,6 +82,12 @@ def main() -> None:
         elif word.startswith("code-for "):
             person = srv.pairing.identity.resolve(word[len("code-for "):])
             print(json.dumps({"code": show_code(srv.pairing.new_code("test", person))}), flush=True)
+        elif word == "code-shared":
+            print(json.dumps({"code": show_code(srv.pairing.new_code("test", shared=True))}), flush=True)
+        elif word.startswith("pin "):
+            name, pin = word[4:].rsplit(None, 1)
+            srv.pins.set(name, pin)
+            print(json.dumps({"ok": True}), flush=True)
         elif word == "handled":
             print(json.dumps({"handled": ctrl.handled, "moves": ctrl.moves}), flush=True)
         elif word.startswith("profile-file "):

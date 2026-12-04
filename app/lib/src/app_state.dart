@@ -98,15 +98,13 @@ class AppState extends ChangeNotifier {
   /// May this person use a command ("/sleep on", "sleep") or a feature ("drive")? The app uses this to hide what they can't use;
   /// Bob checks every command anyway, the same way (profiles.py).
   bool may(String command) {
+    if (locked) {
+      return _word(command) ==
+          'estop'; // a locked shared tablet can only stop Bob
+    }
     final profile = me?['profile'];
     if (me == null || me!['owner'] == true || profile is! Map) return true;
-    var word = command
-        .trim()
-        .replaceFirst(RegExp(r'^/'), '')
-        .split(RegExp(r'\s+'))
-        .first
-        .toLowerCase();
-    word = _aliases[word] ?? word;
+    final word = _word(command);
     if (_always.contains(word)) return true;
     final deny = ((profile['deny'] as List?) ?? const []).map((e) => '$e');
     if (deny.contains(word)) return false;
@@ -116,13 +114,125 @@ class AppState extends ChangeNotifier {
     return allowed.contains('*') || allowed.contains(word);
   }
 
+  String _word(String command) {
+    final word = command
+        .trim()
+        .replaceFirst(RegExp(r'^/'), '')
+        .split(RegExp(r'\s+'))
+        .first
+        .toLowerCase();
+    return _aliases[word] ?? word;
+  }
+
   /// May this person talk to Claude?
   bool get mayChat {
+    if (locked) return false;
     final profile = me?['profile'];
     return me == null ||
         me!['owner'] == true ||
         profile is! Map ||
         profile['chat'] != false;
+  }
+
+  // ---- a shared tablet (paired with /pair shared, manual 34) -------------------------------------------------------
+  // It belongs to nobody: it opens on a lock screen with a profile picker, a person switches in with their PIN, and it locks
+  // again by hand or after a few idle minutes. Bob checks every request; the app only follows along.
+
+  /// Is this device a tablet everyone shares?
+  bool get sharedTablet => me?['shared'] == true;
+
+  /// A shared tablet that nobody is switched in on: only the lock screen (and the emergency stop) is shown.
+  bool get locked =>
+      sharedTablet && (client?.session == null || me?['locked'] == true);
+
+  /// Who is switched in on this shared tablet right now, or null.
+  String? get tabletPerson =>
+      sharedTablet && !locked ? (me!['person'])?.toString() : null;
+
+  /// Everyone who can switch in (has a PIN), for the profile picker.
+  List<String> tabletPeople = [];
+
+  Duration get lockAfter =>
+      Duration(seconds: (me?['lock_after'] as num?)?.toInt() ?? 300);
+  Timer? _idle;
+
+  Future<void> loadTabletPeople() async {
+    final c = client;
+    if (c == null) return;
+    try {
+      final people = await c.people();
+      if (identical(c, client)) {
+        tabletPeople = people;
+        if (!_disposed) notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  /// Switch this shared tablet to [person]. Null when it worked, else what to tell them ("that PIN isn't right").
+  Future<String?> switchPerson(String person, String pin) async {
+    final c = client;
+    if (c == null) return "Can't reach Bob";
+    try {
+      await c.switchPerson(person, pin);
+    } on BobApiException catch (e) {
+      return e.message;
+    } catch (_) {
+      return "Can't reach ${profile?.name ?? 'Bob'}";
+    }
+    await _refreshMe();
+    noteActivity();
+    return null;
+  }
+
+  /// Back to the lock screen (the Lock button, or after [lockAfter] with nobody touching the screen).
+  Future<void> lockTablet() async {
+    _idle?.cancel();
+    _idle = null;
+    final c = client;
+    if (c == null) return;
+    _becameLocked();
+    try {
+      await c.lock();
+    } catch (_) {
+      // Bob ends the session by himself once it has been idle; the app has already forgotten it.
+    }
+    unawaited(loadTabletPeople());
+  }
+
+  void _becameLocked() {
+    client?.session = null;
+    if (me != null) {
+      me = {
+        ...me!,
+        'locked': true,
+        'person': null,
+        'owner': false,
+        'profile': null,
+      };
+    }
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Someone touched the screen: on a shared tablet, start the idle countdown again.
+  void noteActivity() {
+    if (!sharedTablet || locked) return;
+    _idle?.cancel();
+    _idle = Timer(lockAfter, lockTablet);
+  }
+
+  /// Set or change this person's PIN for shared tablets. Null when it worked, else the reason.
+  Future<String?> setPin(String pin, {String? current}) async {
+    final c = client;
+    if (c == null) return "Can't reach Bob";
+    try {
+      await c.setPin(pin, current: current);
+      return null;
+    } on BobApiException catch (e) {
+      if (e.locked) _becameLocked();
+      return e.message;
+    } catch (_) {
+      return "Can't reach ${profile?.name ?? 'Bob'}";
+    }
   }
 
   Future<void> _refreshMe() async {
@@ -132,6 +242,12 @@ class AppState extends ChangeNotifier {
       final m = await c.me();
       if (identical(c, client)) {
         me = m;
+        if (m['shared'] == true && m['locked'] == true) {
+          // Bob has ended the session (idle, or the PIN was cleared): back to the picker.
+          c.session = null;
+          _idle?.cancel();
+          unawaited(loadTabletPeople());
+        }
         if (!_disposed) notifyListeners();
       }
     } catch (_) {
@@ -191,6 +307,9 @@ class AppState extends ChangeNotifier {
   Future<void> _fetchBleKeyQuietly() async {
     final p = profile;
     final c = client;
+    if (sharedTablet) {
+      return; // Bluetooth messages can't say who has switched in, so a shared tablet has no key
+    }
     if (!autoConnect ||
         _bleKeyTried ||
         bleAvailable ||
@@ -401,6 +520,8 @@ class AppState extends ChangeNotifier {
     client?.close();
     client = BobClient.fromProfile(p);
     me = null;
+    _idle?.cancel();
+    tabletPeople = [];
     revoked = false;
     problem = null;
     _failures = 0;
@@ -611,7 +732,14 @@ class AppState extends ChangeNotifier {
     }
     final c = client;
     if (c == null) return '';
-    final out = await c.command(text);
+    final String out;
+    try {
+      out = await c.command(text);
+    } on BobApiException catch (e) {
+      if (!e.locked) rethrow;
+      _becameLocked();
+      return 'This tablet is locked: choose who you are first.';
+    }
     unawaited(poll());
     return out;
   }
@@ -644,11 +772,16 @@ class AppState extends ChangeNotifier {
     }
     try {
       await client?.drive(left, right);
+    } on BobApiException catch (e) {
+      if (e.locked) _becameLocked();
     } catch (_) {}
   }
 
   /// Who is using the app: what they typed, else a guess from the device name ("Adam's Mac"), else nobody.
   String? get userName {
+    if (sharedTablet) {
+      return tabletPerson; // whoever is switched in, not the tablet
+    }
     final typed = profile?.user?.trim();
     if (typed != null && typed.isNotEmpty) return typed;
     final m = RegExp(r"^(.+?)['\u2019]s\b").firstMatch(profile?.device ?? '');
@@ -742,6 +875,7 @@ class AppState extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _timer?.cancel();
+    _idle?.cancel();
     client?.close();
     ble?.dispose();
     super.dispose();

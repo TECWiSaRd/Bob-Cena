@@ -81,6 +81,7 @@ class StreamConfig:
     dashboard: bool = True       # phone control page at /dash; only active when BOB_STREAM_TOKEN is set
     https: bool = True           # the Bob app's secure port (a certificate is made on first start; pair with /pair). Needs openssl
     https_port: int = 8443
+    tablet_lock_minutes: float = 5.0  # a shared tablet (/pair shared) goes back to its lock screen after this long unused
     bonjour: bool = True         # announce Bob on the local network so the app can find him (needs avahi-utils on the Pi)
 
 

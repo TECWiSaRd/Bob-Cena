@@ -76,6 +76,7 @@ Commands (text without a leading / is said to Bob; /ask TEXT makes him answer no
   /set [SECTION.KEY VALUE]  owner only: change a setting now and save it (/set alone lists them; add 'once' to not save)
   /update               owner only: show what is new on GitHub; /update confirm installs it and restarts Bob
   /pair [NAME]          a one-time code to add a phone or computer to the Bob app, for you or (owner only) for NAME; /devices lists them (manual 23)
+  /pair shared          (owner) a code for a tablet everyone shares: lock screen, people switch in with their PIN; /pin lists or clears PINs (manual 34)
   /face                 who Bob recognises (off by default): /face remember NAME, /face improve NAME, /face forget NAME|all, /face on|off (manual 26)
   /color [NAME|center]  which colours the camera sees and where; /color red finds red; /color center shows the middle's HSV for tuning (manual 28)
   /usage                what Claude has cost, all time (today, 7 days, month, per model)
@@ -641,6 +642,21 @@ class Controller:
         if stream is None or stream.pairing is None:
             return ("the app's secure port isn't running (needs [stream] https = true and openssl; see the log for why). "
                     "Manual 23 has the details")
+        host = socket.gethostname().split(".")[0]
+        port = stream._httpsd.server_address[1]
+        from appapi import show_code
+        if name.strip().lower() == "shared":
+            # A tablet for everyone: it belongs to nobody, and people switch in on it with their PIN (pins.py, manual 34)
+            if role != "owner":
+                return "only the owner can pair a shared tablet"
+            code = stream.pairing.new_code(by or "the console", shared=True)
+            people = stream.pins.people()
+            return (f"Pairing code for a SHARED TABLET: {show_code(code)}\n  Good for 5 minutes, one device. In the Bob app on the tablet choose "
+                    f"Add Bob and enter it.\n  It opens on a lock screen; people switch in with their PIN and it locks again after "
+                    f"{stream.cfg.tablet_lock_minutes:g} minutes unused.\n"
+                    + (f"  People with a PIN: {', '.join(people)}\n" if people else
+                       "  Nobody has a PIN yet: set one in the app (More, Tablet PIN) or on the Pi with python3 pins.py set NAME\n")
+                    + f"  Bob should appear by himself on this network; if not, enter the address {host}.local:{port}")
         try:
             me = self.identity.resolve(by) if by else self.identity.resolve(self.identity.owner)
             target = self.identity.resolve(name) if name.strip() else me
@@ -650,14 +666,30 @@ class Controller:
         if problem:
             return f"can't do that: {problem}"
         code = stream.pairing.new_code(by or "the console", target)
-        from appapi import show_code
-        host = socket.gethostname().split(".")[0]
-        port = stream._httpsd.server_address[1]
         advice = self.identity.advice(target)
         return (f"Pairing code for {target.label}: {show_code(code)}\n  Good for 5 minutes, one device. In the Bob app choose Add Bob and enter it.\n"
                 + (f"  {advice}\n" if advice else "") +
                 f"  Bob should appear by himself on this network; if not, enter the address {host}.local:{port}\n"
                 f"  His certificate: {stream.fingerprint[:16]}... (the app checks it)")
+
+    def pin_command(self, words: list[str], role: str) -> str:
+        """/pin: who has a PIN for shared tablets; /pin clear NAME. PINs are never typed here (they would show in the console):
+        people set their own in the app, and the owner can set anyone's on the Pi with python3 pins.py set NAME."""
+        if role != "owner":
+            return "only the owner can manage PINs (set your own in the app: More, Tablet PIN)"
+        stream = self.stream
+        if stream is None:
+            return "the app's secure port isn't running"
+        if words and words[0].lower() == "clear":
+            if len(words) < 2:
+                return "usage: /pin clear NAME"
+            if not stream.pins.clear(words[1]):
+                return f"{words[1]} has no PIN"
+            locked = stream.sessions.close_person(words[1])
+            return f"cleared {words[1]}'s PIN" + (f"; locked {locked} tablet(s) they were using" if locked else "")
+        people = stream.pins.people()
+        return (("PINs for shared tablets: " + ", ".join(people)) if people else "Nobody has a PIN for shared tablets yet.") + \
+            "\n  (/pin clear NAME; set one with: python3 pins.py set NAME, or in the app under More, Tablet PIN)"
 
     def devices_command(self, words: list[str], role: str) -> str:
         if role not in ("owner", "operator"):
@@ -665,13 +697,25 @@ class Controller:
         store = self.stream.devices if self.stream else None
         if store is None:
             return "the app's secure port isn't running"
+        if words and words[0].lower() == "share":
+            rest = words[1].rsplit(None, 1) if len(words) > 1 else []
+            if role != "owner":
+                return "only the owner can make a device a shared tablet"
+            if len(rest) != 2 or rest[1].lower() not in ("on", "off"):
+                return "usage: /devices share NAME on|off"
+            hit = store.set_shared(rest[0], rest[1].lower() == "on")
+            if hit is None:
+                return f"no paired device called {rest[0]}"
+            self.stream.sessions.close(hit)
+            return (f"{hit} is now a shared tablet: it opens on a lock screen and people switch in with their PIN" if rest[1].lower() == "on"
+                    else f"{hit} is a personal device again")
         if words and words[0].lower() == "remove":
             if len(words) < 2:
                 return "usage: /devices remove NAME"
             return f"removed {words[1]}: it has to pair again" if store.remove(words[1]) else f"no paired device called {words[1]}"
         rows = store.describe()
         return ("Paired devices:\n  " + "\n  ".join(rows) if rows else "No devices are paired. /pair makes a code.") + \
-            "\n  (/devices remove NAME to take one out)"
+            "\n  (/devices remove NAME to take one out; /devices share NAME on|off for a tablet everyone uses)"
 
     def check_command(self) -> str | None:
         """/check can take many seconds (network lookups, the camera), so it runs beside the console, never inside it."""
@@ -1130,6 +1174,8 @@ class Controller:
                 return "AI paused; any thought in progress is cancelled"
             case "pair":
                 return self.pair_command(arg, by, role)
+            case "pin" | "pins":
+                return self.pin_command(arg.split(None, 1), role)
             case "devices":
                 return self.devices_command(arg.split(None, 1), role)
             case "sleep":
