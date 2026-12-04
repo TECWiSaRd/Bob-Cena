@@ -205,6 +205,19 @@ class BobClient {
           .map((e) => '$e')
           .toList();
 
+  /// The people on the lock screen with the nicknames they chose: {"people": [...], "nicknames": {"Kai": "Dino Boy"}}.
+  Future<Map<String, dynamic>> peopleInfo() => _json('GET', '/api/v1/people');
+
+  /// What the app calls you (empty = your real name again). Only changes what is shown; Bob keeps the real name.
+  Future<String?> setNickname(String nickname) async {
+    final reply = await _json(
+      'POST',
+      '/api/v1/nickname',
+      body: {'nickname': nickname},
+    );
+    return reply['nickname']?.toString();
+  }
+
   /// Switch a shared tablet to [person] with their PIN. Remembers the session; returns the name as Bob writes it.
   Future<String> switchPerson(String person, String pin) async {
     final reply = await _json(

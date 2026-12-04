@@ -672,6 +672,23 @@ class Controller:
                 f"  Bob should appear by himself on this network; if not, enter the address {host}.local:{port}\n"
                 f"  His certificate: {stream.fingerprint[:16]}... (the app checks it)")
 
+    def nick_command(self, words: list[str], role: str) -> str:
+        """/nick: the nicknames people gave themselves in the app (they only change what the app shows); /nick NAME clear removes one."""
+        if role != "owner":
+            return "only the owner can see or clear nicknames (people set their own in the app: More, Your name)"
+        stream = self.stream
+        if stream is None:
+            return "the app's secure port isn't running"
+        if words:
+            rest = words[0] if len(words) == 1 else " ".join(words)
+            name = rest[:-len(" clear")] if rest.lower().endswith(" clear") else None
+            if not name:
+                return "usage: /nick | /nick NAME clear"
+            return f"cleared {name}'s nickname" if stream.nicknames.clear(name) else f"{name} has no nickname"
+        nicks = stream.nicknames.all()
+        return ("Nicknames (shown in the app only; the real names are still used everywhere else):\n  " +
+                "\n  ".join(f"{k} is shown as {v}" for k, v in sorted(nicks.items()))) if nicks else "Nobody has a nickname."
+
     def pin_command(self, words: list[str], role: str) -> str:
         """/pin: who has a PIN for shared tablets; /pin clear NAME. PINs are never typed here (they would show in the console):
         people set their own in the app, and the owner can set anyone's on the Pi with python3 pins.py set NAME."""
@@ -1174,6 +1191,8 @@ class Controller:
                 return "AI paused; any thought in progress is cancelled"
             case "pair":
                 return self.pair_command(arg, by, role)
+            case "nick" | "nickname" | "nicknames":
+                return self.nick_command(arg.split(None, 1), role)
             case "pin" | "pins":
                 return self.pin_command(arg.split(None, 1), role)
             case "devices":

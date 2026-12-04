@@ -309,7 +309,7 @@ class HttpsApiTests(unittest.TestCase):
 
     def test_me_says_who_the_device_is_for_and_what_their_profile_allows(self):
         token = self.pair()[3]["token"]
-        self.assertEqual(self.call("GET", "/api/v1/me", token=token)[1], {"person": "Test Mac", "owner": True, "profile": None})
+        self.assertEqual(self.call("GET", "/api/v1/me", token=token)[1], {"person": "Test Mac", "owner": True, "profile": None, "nickname": None})
         from profiles import Profiles
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "profiles.toml").write_text('[person."test mac"]\nmax_speed = 0.3\ndeny = ["music"]\n')

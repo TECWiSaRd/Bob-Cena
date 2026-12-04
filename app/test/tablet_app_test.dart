@@ -107,4 +107,70 @@ void main() {
     expect(find.byKey(const Key('no-pins')), findsOneWidget);
     s.dispose();
   });
+
+  test('a nickname is what the app shows; without one, the real name', () {
+    final s = AppState(autoConnect: false);
+    s.client = BobClient(host: 'x', port: 1)..session = 'abc';
+    s.me = {
+      'person': 'Kai',
+      'nickname': 'Dino Boy',
+      'owner': false,
+      'profile': null,
+      'shared': true,
+      'locked': false,
+      'lock_after': 300,
+    };
+    s.tabletNicknames = {'Sam': 'Sammy'};
+    expect(s.userName, 'Dino Boy'); // the greeting
+    expect(s.shown('Kai'), 'Dino Boy');
+    expect(s.shown('Sam'), 'Sammy'); // on the lock screen
+    expect(s.shown('Zoe'), 'Zoe');
+    expect(s.shown(null), isNull);
+    expect(s.tabletPerson, 'Kai'); // Bob's idea of who it is does not change
+    s.client = null;
+    s.dispose();
+  });
+
+  test(
+    'on a personal device the nickname kept on Bob wins over a local name',
+    () {
+      final s = AppState(autoConnect: false)
+        ..me = {
+          'person': 'Adam',
+          'owner': true,
+          'profile': null,
+          'nickname': 'Boss',
+        };
+      expect(s.userName, 'Boss');
+      s.me = {
+        'person': 'Adam',
+        'owner': true,
+        'profile': null,
+        'nickname': null,
+      };
+      expect(s.userName, isNull);
+      s.dispose();
+    },
+  );
+
+  testWidgets('the lock screen shows nicknames but switches in by real name', (
+    t,
+  ) async {
+    final s = AppState(autoConnect: false)
+      ..me = lockedMe()
+      ..tabletPeople = ['adam', 'Kai']
+      ..tabletNicknames = {'Kai': 'Dino Boy'};
+    await t.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: s,
+        child: const MaterialApp(home: Scaffold(body: LockScreen())),
+      ),
+    );
+    expect(find.text('Dino Boy'), findsOneWidget);
+    expect(find.text('Kai'), findsNothing);
+    await t.tap(find.byKey(const Key('person-Kai'))); // keyed by the real name
+    await t.pumpAndSettle();
+    expect(find.text('Hi Dino Boy'), findsOneWidget);
+    s.dispose();
+  });
 }

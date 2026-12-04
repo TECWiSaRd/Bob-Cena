@@ -88,4 +88,31 @@ void main() {
     expect(await tablet.switchPerson('Kai', '1357'), 'Kai');
     await tablet.lock();
   });
+
+  test(
+    'a nickname is kept by Bob and shown on the lock screen, the real name stays',
+    () async {
+      await tablet.switchPerson('Kai', '1357');
+      expect(await tablet.setNickname('  Dino   Boy '), 'Dino Boy');
+      expect((await tablet.me())['nickname'], 'Dino Boy');
+      expect((await tablet.me())['person'], 'Kai');
+      await tablet.command('/say hi');
+      final handled = (await py.ask('handled'))['handled'] as List;
+      expect(handled.last, [
+        '/say hi',
+        'app:Kai',
+      ]); // Bob still acts on the real name
+      await tablet.lock();
+      final info = await tablet.peopleInfo();
+      expect(info['people'], contains('Kai'));
+      expect(info['nicknames'], {'Kai': 'Dino Boy'});
+      await tablet.switchPerson('Kai', '1357');
+      expect(
+        await tablet.setNickname(''),
+        isNull,
+      ); // empty: the real name again
+      await tablet.lock();
+      expect((await tablet.peopleInfo())['nicknames'], isEmpty);
+    },
+  );
 }

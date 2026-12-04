@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import nicknames  # noqa: E402
 import pins  # noqa: E402
 from pins import PinStore, Sessions  # noqa: E402
 from test_appapi import HAVE_OPENSSL, Clock, HttpsApiTests, RobotCommandTests  # noqa: E402
@@ -66,6 +67,34 @@ class PinStoreTests(unittest.TestCase):
         self.path.write_text("{nope")
         self.assertEqual(self.store.people(), [])
         self.assertFalse(self.store.check("kai", "4821"))
+
+
+class NicknameStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "nicknames.json"
+        self.store = nicknames.Nicknames(self.path)
+
+    def test_a_nickname_is_kept_against_the_real_name_whatever_its_case(self):
+        self.assertEqual(self.store.set("Kai", "Dino Boy"), "Dino Boy")
+        self.assertEqual(self.store.get("  KAI "), "Dino Boy")
+        self.assertIsNone(self.store.get("sam"))
+        self.assertEqual(nicknames.Nicknames(self.path).get("kai"), "Dino Boy")          # and after a restart
+        self.assertEqual(oct(self.path.stat().st_mode)[-3:], "600")
+
+    def test_it_is_tidied_and_an_empty_one_clears_it(self):
+        self.assertEqual(self.store.set("kai", "  Dino \n\t Boy\x00 "), "Dino Boy")
+        self.assertEqual(len(self.store.set("kai", "x" * 100)), nicknames.MAX_LENGTH)
+        self.assertEqual(self.store.set("kai", "   "), "")
+        self.assertIsNone(self.store.get("kai"))
+        with self.assertRaises(ValueError):
+            self.store.set("  ", "Boss")
+
+    def test_an_unreadable_file_shows_real_names(self):
+        self.path.write_text("{nope")
+        self.assertIsNone(self.store.get("kai"))
+        self.assertEqual(self.store.all(), {})
 
 
 class SessionTests(unittest.TestCase):
@@ -187,6 +216,31 @@ class SharedTabletApiTests(HttpsApiTests):
         self.assertTrue(self.srv.pins.check("kai", "1357"))
         self.assertEqual(self.srv.pins.people().count("Kai"), 1)
 
+    def test_a_nickname_is_what_the_app_shows_but_bob_keeps_the_real_name(self):
+        _, _, _, phone = self.pair(device="Kai's phone")
+        from identity import Principal
+        self.srv.devices.devices["Kai's phone"]["principal"] = Principal("kai", "Kai", "app").as_dict()
+        token = phone["token"]
+        self.assertIsNone(self.call("GET", "/api/v1/me", token=token)[1]["nickname"])
+        self.assertEqual(self.call("POST", "/api/v1/nickname", {"nickname": "Dino Boy"}, token=token)[1],
+                         {"ok": True, "person": "Kai", "nickname": "Dino Boy"})
+        self.assertEqual(self.call("GET", "/api/v1/me", token=token)[1]["nickname"], "Dino Boy")
+        self.assertEqual(self.as_tablet("GET", "/api/v1/people")[1]["nicknames"], {"Kai": "Dino Boy"})       # on the lock screen too
+        session = self.switch("kai", "4821")[1]["session"]
+        me = self.as_tablet("GET", "/api/v1/me", session=session)[1]
+        self.assertEqual((me["person"], me["nickname"]), ("Kai", "Dino Boy"))                                 # the real name is still the person
+        self.as_tablet("POST", "/api/v1/cmd", {"cmd": "/say hi"}, session=session)
+        self.assertEqual(self.ctrl.handled[-1][:2], ("/say hi", "app:Kai"))                                   # and what Bob acts on
+        self.assertEqual(self.call("POST", "/api/v1/nickname", {"nickname": ""}, token=token)[1]["nickname"], None)
+        self.assertEqual(self.as_tablet("GET", "/api/v1/people")[1]["nicknames"], {})
+
+    def test_a_tablet_nickname_is_for_whoever_is_switched_in_and_a_locked_one_cannot_set_it(self):
+        self.assertEqual(self.as_tablet("POST", "/api/v1/nickname", {"nickname": "Boss"})[0], 423)
+        session = self.switch("adam", "90210")[1]["session"]
+        self.assertEqual(self.as_tablet("POST", "/api/v1/nickname", {"nickname": "Boss"}, session=session)[1]["person"], "adam")
+        self.assertEqual(self.srv.nicknames.get("adam"), "Boss")
+        self.assertIsNone(self.srv.nicknames.get("kai"))
+
     def test_a_personal_device_is_unchanged(self):
         _, _, _, phone = self.pair(device="Adam's Mac")
         me = self.call("GET", "/api/v1/me", token=phone["token"])[1]
@@ -200,6 +254,7 @@ class SharedTabletCommandTests(RobotCommandTests):
         pairing = super()._with_pairing()
         self.ctrl.stream.pins = PinStore(None)
         self.ctrl.stream.sessions = Sessions(300)
+        self.ctrl.stream.nicknames = nicknames.Nicknames(None)
         self.ctrl.stream.cfg = SimpleNamespace(tablet_lock_minutes=5.0)
         return pairing
 
@@ -235,8 +290,18 @@ class SharedTabletCommandTests(RobotCommandTests):
         self.assertFalse(pairing.devices.is_shared("Kitchen iPad"))
         self.assertIn("usage", self.ctrl.handle("/devices share Kitchen iPad"))
 
+    def test_nick_lists_and_clears_for_the_owner_only(self):
+        self._with_pairing()
+        self.assertIn("Nobody has a nickname", self.ctrl.handle("/nick"))
+        self.ctrl.stream.nicknames.set("Kai", "Dino Boy")
+        self.assertIn("kai is shown as Dino Boy", self.ctrl.handle("/nick"))
+        self.assertIn("only the owner", self.ctrl.handle("/nick", by="sam", role="operator"))
+        self.assertIn("usage", self.ctrl.handle("/nick kai"))
+        self.assertIn("cleared kai's nickname", self.ctrl.handle("/nick kai clear"))
+        self.assertIn("has no nickname", self.ctrl.handle("/nick kai clear"))
+
     def test_claude_has_no_way_to_see_or_change_pins(self):
-        self.assertFalse({t["name"] for t in self.ctrl.brain.tools if "pin" in t["name"] or "session" in t["name"] or "switch" in t["name"]})
+        self.assertFalse({t["name"] for t in self.ctrl.brain.tools if "pin" in t["name"] or "nick" in t["name"] or "session" in t["name"] or "switch" in t["name"]})
 
 
 # Built on the app-API tests for their set-up only: their own tests run from test_appapi.py, not again here.

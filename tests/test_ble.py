@@ -488,6 +488,10 @@ class OnTheController(unittest.TestCase):
         cfg.ble.enabled = enabled
         c = bob.Controller(cfg, sim=True, paused=True)
         self.addCleanup(c.shutdown)
+        # The controller keeps its paired devices in the project folder: put back what it had, so a run leaves nothing behind
+        # (the "Test phone" entries used to pile up there until 20 devices were paired and these tests could not add one).
+        before = set(c.stream.devices.devices) if c.stream else set()
+        self.addCleanup(lambda: [c.stream.devices.remove(d) for d in set(c.stream.devices.devices) - before] if c.stream else None)
         return c
 
     def test_off_by_default_and_the_command_says_so(self):

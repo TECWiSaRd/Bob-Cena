@@ -35,3 +35,5 @@ temp/
 wiki-out/
 pins.json
 pins.json.tmp
+nicknames.json
+nicknames.json.tmp

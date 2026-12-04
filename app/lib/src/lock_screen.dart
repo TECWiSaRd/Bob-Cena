@@ -15,7 +15,7 @@ class LockScreen extends StatelessWidget {
     await showDialog<void>(
       context: context,
       builder: (c) => PinDialog(
-        title: 'Hi $person',
+        title: 'Hi ${s.shown(person)}',
         subtitle: 'Type your PIN',
         submit: (pin) => s.switchPerson(person, pin),
       ),
@@ -64,7 +64,8 @@ class LockScreen extends StatelessWidget {
               children: [
                 for (final person in s.tabletPeople)
                   _PersonPill(
-                    name: person,
+                    name: s.shown(person) ?? person,
+                    key: Key('person-$person'),
                     onTap: () => _pick(context, s, person),
                   ),
               ],
@@ -76,7 +77,7 @@ class LockScreen extends StatelessWidget {
 }
 
 class _PersonPill extends StatelessWidget {
-  const _PersonPill({required this.name, required this.onTap});
+  const _PersonPill({super.key, required this.name, required this.onTap});
   final String name;
   final VoidCallback onTap;
 
@@ -89,7 +90,6 @@ class _PersonPill extends StatelessWidget {
       elevation: 1,
       shadowColor: Colors.black12,
       child: InkWell(
-        key: Key('person-$name'),
         customBorder: const StadiumBorder(),
         onTap: onTap,
         child: Padding(

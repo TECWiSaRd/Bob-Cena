@@ -402,6 +402,18 @@ def _switch(h, server, who: str, shared: bool):
     return h._json({"session": token, "person": display, "lock_after": int(server.sessions.idle)})
 
 
+def _set_nickname(h, server, person: str | None):
+    """POST /nickname {"nickname"}: what the app calls you (empty = your real name again). Only changes what is shown, never who you are."""
+    body = _read_json(h)
+    if body is None:
+        return None
+    if not person:
+        return h._json({"error": "only a paired device that belongs to someone can set a nickname"}, 403)
+    nick = server.nicknames.set(person, str(body.get("nickname", "")))
+    log.info("Nickname for %s: %s", person, repr(nick) if nick else "cleared")
+    return h._json({"ok": True, "person": person, "nickname": nick or None})
+
+
 def _set_pin(h, server, person: str | None):
     """POST /pin {"pin", "current"}: set or change your own PIN for shared tablets. Changing one needs the current PIN."""
     body = _read_json(h)
@@ -475,12 +487,17 @@ def handle_v1(h, server, method: str, url, query) -> None:
         if profiles is not None and label is not None:
             prof = profiles.for_request(f"app:{label}" if is_device else str(who), "dashboard")
         reply = {"person": label, "owner": bool(prof.owner) if prof is not None else not shared,
-                 "profile": prof.as_dict() if prof is not None else None}
+                 "profile": prof.as_dict() if prof is not None else None,
+                 "nickname": server.nicknames.get(label) if label else None}
         if shared:
             reply.update(shared=True, locked=label is None, lock_after=int(server.sessions.idle))
         return h._json(reply)
     if path == "/people" and method == "GET":
-        return h._json({"people": server.pins.people(), "lock_after": int(server.sessions.idle)})
+        names = server.pins.people()
+        nicks = {n: server.nicknames.get(n) for n in names if server.nicknames.get(n)}
+        return h._json({"people": names, "nicknames": nicks, "lock_after": int(server.sessions.idle)})
+    if path == "/nickname" and method == "POST":
+        return _set_nickname(h, server, label)
     if path == "/switch" and method == "POST":
         return _switch(h, server, who, shared)
     if path == "/lock" and method == "POST":

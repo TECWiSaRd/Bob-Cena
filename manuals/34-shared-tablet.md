@@ -42,6 +42,15 @@ your Claude key. After a few minutes with nobody touching it, or when you tap **
 - **The emergency stop is always on screen**, even when locked. While locked, it's the only thing the tablet can do.
 - Restarting Bob locks every tablet.
 
+## Nicknames
+
+In the app, **More, Your name** sets a **nickname**: the name the app shows for you in the greeting, on the lock screen and next to Lock.
+Leave it empty to go back to your real name. It is kept **on Bob** (`nicknames.json`, never in git), so it follows you to every device and
+to the shared tablet.
+
+It only changes what is **shown**. Bob still knows you by your real name for your profile, limits and Claude key, in the log and in `/devices`,
+so a nickname can't make you someone else. The owner can see them with `/nick` and remove one with `/nick NAME clear`.
+
 ## Keeping it safe
 
 | What | How |
@@ -66,4 +75,5 @@ A 4-digit PIN keeps the kids off your profile. It does not protect against someo
 | `/devices share NAME on\|off` | owner | make a paired device shared, or personal again |
 | `/pin` | owner | who has a PIN |
 | `/pin clear NAME` | owner | remove someone's PIN (and lock tablets they are on) |
+| `/nick`, `/nick NAME clear` | owner | list the nicknames people chose, or remove one |
 | `python3 pins.py set\|clear\|list` | on the Pi | set a PIN (asked for privately), remove one, list them |

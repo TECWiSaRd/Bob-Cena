@@ -701,7 +701,11 @@ class _MoreTabState extends State<MoreTab> {
           key: const Key('your-name'),
           leading: const Icon(Icons.person_outline),
           title: Text(s.userName ?? 'Add your name'),
-          subtitle: const Text('shown in the welcome on the home page'),
+          subtitle: Text(
+            s.me?['nickname'] != null || s.sharedTablet
+                ? "your nickname, shown everywhere in the app. Bob still knows you as ${s.me?['person'] ?? 'yourself'}. Leave it empty to use your real name"
+                : 'shown in the welcome on the home page',
+          ),
           trailing: const Icon(Icons.edit_outlined),
           onTap: () async {
             final controller = TextEditingController(text: s.userName ?? '');
@@ -727,7 +731,14 @@ class _MoreTabState extends State<MoreTab> {
                 ],
               ),
             );
-            if (name != null) await s.setUserName(name);
+            if (name != null) {
+              final problem = await s.setNickname(name);
+              if (problem != null && context.mounted) {
+                ScaffoldMessenger.of(
+                  context,
+                ).showSnackBar(SnackBar(content: Text(problem)));
+              }
+            }
           },
         ),
         const SizedBox(height: 4),
@@ -739,7 +750,7 @@ class _MoreTabState extends State<MoreTab> {
             title: Text(
               s.me!['owner'] == true
                   ? 'You are the owner'
-                  : 'You are ${s.me!['person']}',
+                  : 'You are ${s.shown(s.me!['person']?.toString())}',
             ),
             subtitle: Text(
               s.me!['owner'] == true
@@ -766,7 +777,7 @@ class _MoreTabState extends State<MoreTab> {
             key: const Key('switch-person'),
             contentPadding: EdgeInsets.zero,
             leading: const Icon(Icons.switch_account_outlined),
-            title: Text('Switch person (now ${s.tabletPerson})'),
+            title: Text('Switch person (now ${s.shown(s.tabletPerson)})'),
             subtitle: const Text(
               'Locks this tablet and shows everyone\'s names',
             ),

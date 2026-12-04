@@ -168,7 +168,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: ActionChip(
                   key: const Key('tablet-lock'),
                   avatar: const Icon(Icons.lock_outline, size: 18),
-                  label: Text('$person · Lock'),
+                  label: Text('${s.shown(person)} · Lock'),
                   onPressed: s.lockTablet,
                 ),
               ),

@@ -156,12 +156,33 @@ class AppState extends ChangeNotifier {
       Duration(seconds: (me?['lock_after'] as num?)?.toInt() ?? 300);
   Timer? _idle;
 
+  /// The nicknames shown on the lock screen, by real name.
+  Map<String, String> tabletNicknames = {};
+
+  /// How to show a person: the nickname they chose, else their real name. Bob keeps the real name for everything but display.
+  String? shown(String? realName) {
+    if (realName == null) return null;
+    if (realName == me?['person']?.toString()) {
+      final mine = me?['nickname']?.toString();
+      if (mine != null && mine.isNotEmpty) return mine;
+    }
+    return tabletNicknames[realName] ?? realName;
+  }
+
   Future<void> loadTabletPeople() async {
     final c = client;
     if (c == null) return;
     try {
-      final people = await c.people();
+      final info = await c.peopleInfo();
+      final people = ((info['people'] as List?) ?? const [])
+          .map((e) => '$e')
+          .toList();
+      final nicks = <String, String>{
+        for (final e in ((info['nicknames'] as Map?) ?? const {}).entries)
+          '${e.key}': '${e.value}',
+      };
       if (identical(c, client)) {
+        tabletNicknames = nicks;
         tabletPeople = people;
         if (!_disposed) notifyListeners();
       }
@@ -780,7 +801,13 @@ class AppState extends ChangeNotifier {
   /// Who is using the app: what they typed, else a guess from the device name ("Adam's Mac"), else nobody.
   String? get userName {
     if (sharedTablet) {
-      return tabletPerson; // whoever is switched in, not the tablet
+      return shown(
+        tabletPerson,
+      ); // whoever is switched in (by nickname if they have one), not the tablet
+    }
+    final nick = me?['nickname']?.toString();
+    if (nick != null && nick.isNotEmpty) {
+      return nick; // kept on Bob, so every device shows the same
     }
     final typed = profile?.user?.trim();
     if (typed != null && typed.isNotEmpty) return typed;
@@ -793,6 +820,39 @@ class AppState extends ChangeNotifier {
     themeMode = mode;
     notifyListeners();
     await _store.saveThemeMode(mode);
+  }
+
+  /// Set (or, when empty, clear) the nickname Bob keeps for this person. Null when it worked, else what to tell them.
+  /// An older Bob without nicknames keeps the name on this device only, as before.
+  Future<String?> setNickname(String name) async {
+    final c = client;
+    if (c == null) {
+      await setUserName(name);
+      return null;
+    }
+    try {
+      final kept = await c.setNickname(name.trim());
+      if (me != null) {
+        me = {...me!, 'nickname': kept};
+      }
+      if (kept != null) {
+        tabletNicknames = {...tabletNicknames, '${me?['person']}': kept};
+      }
+      if (kept == null) {
+        tabletNicknames = {...tabletNicknames}..remove('${me?['person']}');
+      }
+      if (!_disposed) notifyListeners();
+      return null;
+    } on BobApiException catch (e) {
+      if (e.status == 404) {
+        await setUserName(name);
+        return null;
+      }
+      if (e.locked) _becameLocked();
+      return e.message;
+    } catch (_) {
+      return "Can't reach ${profile?.name ?? 'Bob'}";
+    }
   }
 
   Future<void> setUserName(String name) async {
