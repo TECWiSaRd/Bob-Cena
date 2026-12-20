@@ -192,14 +192,15 @@ class HttpsApiTests(unittest.TestCase):
         self.ctx.check_hostname = False
         self.ctx.verify_mode = ssl.CERT_NONE                              # the app pins the fingerprint instead (tested below)
 
-    def call(self, method, path, body=None, token=None, headers=None):
+    def call(self, method, path, body=None, token=None, headers=None, raw_body=None):
         c = http.client.HTTPSConnection("127.0.0.1", self.port, timeout=5, context=self.ctx)
         h = dict(headers or {})
         if token:
             h["Authorization"] = f"Bearer {token}"
-        data = None
+        data = raw_body                                     # exact bytes, for requests the JSON encoder would never produce (NaN and friends)
         if body is not None:
             data = json.dumps(body).encode()
+        if data is not None:
             h["Content-Type"] = "application/json"
         c.request(method, path, data, h)
         r = c.getresponse()
@@ -232,6 +233,19 @@ class HttpsApiTests(unittest.TestCase):
         self.assertEqual(self.call("GET", "/api/v1/status", token=token), (200, {"mode": "AUTO"}))
         self.assertEqual(self.call("POST", "/api/v1/cmd", {"cmd": "/say hi"}, token=token)[1], {"output": "ok"})
         self.assertEqual(self.ctrl.handled[-1][:2], ("/say hi", "app:Test Mac"))
+
+    def test_drive_refuses_numbers_that_are_not_numbers(self):
+        # Found in a security review: NaN was clamped to full speed (the "is it NaN" check ran after clamping), and a number too big for a
+        # float crashed the handler.
+        _, _, _, reply = self.pair()
+        token = reply["token"]
+        for left in ("NaN", "Infinity", "-Infinity", "1e999", "1" + "0" * 400, '"nan"', "null", "[]"):
+            raw = ('{"left": %s, "right": 0.5}' % left).encode()
+            status, _ = self.call("POST", "/api/v1/drive", raw_body=raw, token=token)
+            self.assertEqual(status, 400, left)
+        self.assertEqual(self.ctrl.moves, [])
+        self.assertEqual(self.call("POST", "/api/v1/drive", {"left": 5, "right": -5}, token=token)[0], 200)
+        self.assertEqual(self.ctrl.moves, [(1.0, -1.0)])                       # ordinary out-of-range numbers are still just clamped
 
     def test_an_invite_for_a_person_makes_the_device_theirs(self):
         from identity import Identity

@@ -478,6 +478,37 @@ class TheKeyIsGivenOverTheNetwork(unittest.TestCase):
         self.assertIsNone(self.srv.devices.ble_lookup(blecodec.short_id(ident)))
 
 
+class SharedTabletsHaveNoKey(unittest.TestCase):
+    def test_sharing_a_device_takes_its_key_away_and_a_session_dies_with_it(self):
+        # Found in review: a phone paired for the owner and then made a shared tablet kept its key, so while locked it could still drive
+        # Bob as the owner over Bluetooth.
+        devices = appapi.DeviceStore(None)
+        ident, _ = devices.add("Adam's iPad", "adam")
+        short = blecodec.short_id(ident)
+        old = devices.ble_key(ident)
+        self.assertEqual(devices.ble_lookup(short), (ident, old))
+        devices.set_shared(ident, True)
+        self.assertIsNone(devices.ble_lookup(short))
+        self.assertIsNone(devices.ble_key(ident))                          # nor is it given another while shared
+        self.assertNotIn("ble_key", devices.devices[ident])
+        devices.set_shared(ident, False)
+        self.assertIsNone(devices.ble_lookup(short))
+        self.assertNotEqual(devices.ble_key(ident), old)                   # personal again: a new key, not the old one
+
+    def test_a_key_kept_in_the_vault_goes_too(self):
+        import vault
+        kept = {}
+        v = SimpleNamespace(get=lambda n, d=None: kept.get(n, d), set=kept.__setitem__, delete=lambda n: kept.pop(n, None))
+        vault.set_active(v)
+        self.addCleanup(vault.set_active, None)
+        devices = appapi.DeviceStore(None)
+        ident, _ = devices.add("iPad", "adam")
+        devices.ble_key(ident)
+        self.assertEqual(len(kept), 1)
+        devices.set_shared(ident, True)
+        self.assertEqual(kept, {})
+
+
 class OnTheController(unittest.TestCase):
     def make(self, enabled):
         import bob

@@ -51,6 +51,11 @@ to the shared tablet.
 It only changes what is **shown**. Bob still knows you by your real name for your profile, limits and Claude key, in the log and in `/devices`,
 so a nickname can't make you someone else. The owner can see them with `/nick` and remove one with `/nick NAME clear`.
 
+## Managing people and tablets from the app
+
+The owner can pair tablets and people, make a device shared, and clear PINs from **More, Manage Bob, Devices** (manual 32). On a shared
+tablet that only works while switched in as the owner.
+
 ## Keeping it safe
 
 | What | How |
@@ -62,7 +67,10 @@ so a nickname can't make you someone else. The owner can see them with `/nick` a
 | Your PIN cleared | `/pin clear NAME` (owner) removes it and locks any tablet that person is switched in on |
 | Claude | has no way to see, set or use PINs, or to switch the tablet |
 
-A shared tablet can't use Bluetooth control (manual 31), because a Bluetooth message can't say who is switched in.
+A shared tablet can't use Bluetooth control (manual 31), because a Bluetooth message can't say who is switched in. Making a device shared
+takes its Bluetooth key away.
+
+When it locks, anything left open (Manage Bob, a pairing code) closes too. If it can't reach Bob it stays on the lock screen and says so.
 
 A 4-digit PIN keeps the kids off your profile. It does not protect against someone determined who watches you type it. **Your own profile
 (the owner) has no limits**, so give it a longer PIN, and think about whether to switch in as the owner on a shared tablet at all.

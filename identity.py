@@ -17,6 +17,8 @@ import re
 from dataclasses import dataclass
 
 NAME_OK = re.compile(r"^[\w][\w .'\-]{0,31}$", re.UNICODE)
+# Names Bob uses for himself and his owner's token: nobody who only uses the app can be called one of these.
+RESERVED = {"owner", "console", "gamepad", "microbit", "everyone", "someone", "nobody"}
 
 
 class IdentityError(ValueError):
@@ -84,6 +86,8 @@ class Identity:
         for login in self._accounts():
             if login.casefold() == key:
                 return Principal(key, login, "pi")
+        if key in RESERVED:
+            raise IdentityError(f"'{name}' is a name Bob uses for himself: please pick another")
         return Principal(key, name, "app")
 
     def invite_problem(self, issuer: Principal, target: Principal) -> str | None:

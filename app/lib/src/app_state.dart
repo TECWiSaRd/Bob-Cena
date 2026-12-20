@@ -87,6 +87,15 @@ class AppState extends ChangeNotifier {
     'bluetooth': 'ble',
     'profiles': 'profile',
     'cost': 'usage',
+    'faces': 'face',
+    'sensor': 'range',
+    'unmute': 'mute',
+    'exit': 'quit',
+    'nickname': 'nick',
+    'nicknames': 'nick',
+    'pins': 'pin',
+    'home': 'lights',
+    'find': 'follow',
     'fwd': 'drive',
     'back': 'drive',
     'left': 'drive',
@@ -139,7 +148,9 @@ class AppState extends ChangeNotifier {
   // again by hand or after a few idle minutes. Bob checks every request; the app only follows along.
 
   /// Is this device a tablet everyone shares?
-  bool get sharedTablet => me?['shared'] == true;
+  /// What Bob says wins; until he has answered (or when he can't be reached) the tablet goes by what it was paired as.
+  bool get sharedTablet =>
+      me != null ? me!['shared'] == true : profile?.shared == true;
 
   /// A shared tablet that nobody is switched in on: only the lock screen (and the emergency stop) is shown.
   bool get locked =>
@@ -256,6 +267,12 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Ask Bob again who this device is for and what they may do.
+  Future<void> refreshMe() => _refreshMe();
+
+  /// Bob answered that this tablet is locked (its session ran out, or the PIN was cleared).
+  void sessionEnded() => _becameLocked();
+
   Future<void> _refreshMe() async {
     final c = client;
     if (c == null) return;
@@ -263,6 +280,19 @@ class AppState extends ChangeNotifier {
       final m = await c.me();
       if (identical(c, client)) {
         me = m;
+        final p = profile;
+        if (p != null && p.shared != (m['shared'] == true)) {
+          // keep what the tablet remembers in step with Bob (an older pairing learns it here; /devices share can change it)
+          final shared = m['shared'] == true;
+          if (shared) unawaited(disconnectBluetooth());
+          _bleKeyTried = false;
+          unawaited(
+            _saveProfile(
+              // the Bluetooth key was one person's: Bob no longer accepts it from a shared tablet, and gives a new one afterwards
+              p.copyWith(shared: shared, forgetBluetooth: true),
+            ),
+          );
+        }
         if (m['shared'] == true && m['locked'] == true) {
           // Bob has ended the session (idle, or the PIN was cleared): back to the picker.
           c.session = null;

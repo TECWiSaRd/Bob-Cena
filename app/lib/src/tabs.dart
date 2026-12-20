@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 
 import 'app_state.dart';
 import 'lock_screen.dart';
+import 'manage_screen.dart';
 import 'app_update.dart';
 import 'ble_panel.dart';
 import 'widgets.dart';
@@ -771,6 +772,20 @@ class _MoreTabState extends State<MoreTab> {
             ),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => setTabletPin(context, s),
+          ),
+        if (s.me?['owner'] == true && !s.locked && s.client != null)
+          ListTile(
+            key: const Key('manage-bob'),
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.admin_panel_settings_outlined),
+            title: const Text('Manage Bob'),
+            subtitle: const Text(
+              'People and their limits, settings, paired devices',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => ManageScreen(api: s.client!)),
+            ),
           ),
         if (s.tabletPerson != null)
           ListTile(

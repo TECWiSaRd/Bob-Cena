@@ -121,8 +121,17 @@ class PinStore:
     def check(self, person: str, pin: str) -> bool:
         """True when this is the person's PIN. A wrong one counts toward the lockout; a locked-out person is refused without checking."""
         key = person_key(person)
-        if self.locked_for(key) > 0:
-            return False
+        now = self._clock()
+        with self._lock:
+            # Count the try before the (slow) check, so guesses sent in parallel can't all slip through before the first is recorded.
+            recent = [t for t in self._wrong.get(key, []) if now - t < LOCKOUT_SECONDS]
+            if len(recent) >= MAX_WRONG:
+                self._wrong[key] = recent
+                return False
+            self._wrong[key] = recent + [now]
+            if len(self._wrong) > 2000:                         # invented names must not grow this without end
+                oldest = min(self._wrong, key=lambda k: self._wrong[k][-1] if self._wrong[k] else 0)
+                self._wrong.pop(oldest, None)
         entry = self._read().get(key)
         ok = False
         if entry is not None and isinstance(pin, str) and PIN_RE.match(pin):
@@ -132,11 +141,9 @@ class PinStore:
                 ok = False
         else:
             self._hash("0000", b"\0" * 16)                    # the same time spent whether or not the person exists
-        with self._lock:
-            if ok:
+        if ok:
+            with self._lock:
                 self._wrong.pop(key, None)
-            else:
-                self._wrong.setdefault(key, []).append(self._clock())
         return ok
 
 

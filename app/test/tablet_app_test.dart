@@ -2,6 +2,8 @@
 import 'package:bob_app/src/app_state.dart';
 import 'package:bob_app/src/client.dart';
 import 'package:bob_app/src/lock_screen.dart';
+import 'package:bob_app/src/profile.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -97,7 +99,9 @@ void main() {
   });
 
   testWidgets('with nobody given a PIN it says how to set one', (t) async {
-    final s = AppState(autoConnect: false)..me = lockedMe();
+    final s = AppState(autoConnect: false)
+      ..me = lockedMe()
+      ..online = true; // (offline it says it can't reach Bob instead)
     await t.pumpWidget(
       ChangeNotifierProvider.value(
         value: s,
@@ -173,4 +177,155 @@ void main() {
     expect(find.text('Hi Dino Boy'), findsOneWidget);
     s.dispose();
   });
+
+  BobProfile tabletProfile({bool shared = true}) => BobProfile(
+    name: 'Bob',
+    host: 'x',
+    port: 1,
+    fingerprint: 'ab' * 32,
+    token: 't',
+    device: 'Kitchen tablet',
+    shared: shared,
+  );
+
+  test('a profile remembers that it is a shared tablet', () {
+    final p = tabletProfile();
+    expect(BobProfile.fromJson(p.toJson())!.shared, isTrue);
+    expect(
+      BobProfile.fromJson(tabletProfile(shared: false).toJson())!.shared,
+      isFalse,
+    );
+    expect(
+      tabletProfile(shared: false).toJson().containsKey('shared'),
+      isFalse,
+    );
+    expect(
+      BobProfile.fromJson({...p.toJson()}..remove('shared'))!.shared,
+      isFalse,
+    ); // paired before this existed
+    expect(p.copyWith(shared: false).shared, isFalse);
+    expect(p.copyWith(user: 'x').shared, isTrue);
+  });
+
+  test(
+    'a shared tablet that cannot reach Bob stays locked instead of turning personal',
+    () {
+      final s = AppState(autoConnect: false)..profile = tabletProfile();
+      expect(s.me, isNull); // Bob has not answered
+      expect(s.sharedTablet, isTrue);
+      expect(s.locked, isTrue);
+      expect(
+        s.userName,
+        isNull,
+      ); // not a name left over from the tablet's own settings
+      expect(s.mayChat, isFalse);
+      for (final w in ['say', 'drive', 'sleep', 'shutdown']) {
+        expect(s.may(w), isFalse, reason: w);
+      }
+      expect(s.may('estop'), isTrue);
+      s.dispose();
+    },
+  );
+
+  test('a personal device is unaffected when Bob cannot be reached', () {
+    final s = AppState(autoConnect: false)
+      ..profile = tabletProfile(shared: false);
+    expect(s.sharedTablet, isFalse);
+    expect(s.locked, isFalse);
+    expect(s.may('say'), isTrue);
+    s.dispose();
+  });
+
+  test(
+    "once Bob answers, what he says wins over what the tablet remembered",
+    () {
+      final s = AppState(autoConnect: false)..profile = tabletProfile();
+      s.me = {
+        'person': 'Adam',
+        'owner': true,
+        'profile': null,
+      }; // Bob says: not shared (any more)
+      expect(s.sharedTablet, isFalse);
+      expect(s.locked, isFalse);
+      s.dispose();
+    },
+  );
+
+  test('the tablet keeps its memory in step with Bob', () async {
+    SharedPreferences.setMockInitialValues({});
+    final answers = <Map<String, dynamic>>[
+      {
+        'person': null,
+        'owner': false,
+        'profile': null,
+        'shared': true,
+        'locked': true,
+        'lock_after': 300,
+      },
+      {'person': 'Adam', 'owner': true, 'profile': null},
+    ];
+    final s = AppState(autoConnect: false);
+    final p = tabletProfile(
+      shared: false,
+    ); // an older pairing: it never recorded that it is shared
+    s.profile = p;
+    s.profiles = [p];
+    s.client = _AnswersMe(answers);
+    await s.refreshMe();
+    await Future<void>.delayed(Duration.zero);
+    expect(s.profile!.shared, isTrue); // learned, and saved
+    expect(s.profiles.single.shared, isTrue);
+    await s.refreshMe();
+    await Future<void>.delayed(Duration.zero);
+    expect(
+      s.profile!.shared,
+      isFalse,
+    ); // /devices share NAME off: personal again
+    s.client = null;
+    s.dispose();
+  });
+
+  testWidgets('the lock screen says so plainly when Bob cannot be reached', (
+    t,
+  ) async {
+    final s = AppState(autoConnect: false)..profile = tabletProfile();
+    await t.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: s,
+        child: const MaterialApp(home: Scaffold(body: LockScreen())),
+      ),
+    );
+    expect(find.byKey(const Key('lock-offline')), findsOneWidget);
+    expect(find.byKey(const Key('lock-retry')), findsOneWidget);
+    expect(
+      find.byKey(const Key('no-pins')),
+      findsNothing,
+    ); // not the misleading "nobody has a PIN"
+    expect(find.textContaining("Can't reach Bob right now"), findsOneWidget);
+    expect(
+      find.textContaining('stop him at the robot'),
+      findsOneWidget,
+    ); // the button can't reach him either: never claim it works
+    s.online = true;
+    s.notifyListeners();
+    await t.pump();
+    expect(find.byKey(const Key('lock-offline')), findsNothing);
+    expect(
+      find.byKey(const Key('no-pins')),
+      findsOneWidget,
+    ); // online, and truly nobody has one
+    s.dispose();
+  });
+}
+
+class _AnswersMe extends BobClient {
+  _AnswersMe(this.answers) : super(host: 'x', port: 1);
+  final List<Map<String, dynamic>> answers;
+  @override
+  Future<Map<String, dynamic>> me() async => answers.removeAt(0);
+  @override
+  Future<Map<String, dynamic>> peopleInfo() async => {
+    'people': [],
+    'nicknames': {},
+  };
 }

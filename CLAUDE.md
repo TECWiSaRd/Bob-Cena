@@ -60,6 +60,7 @@ Python (top level, stdlib + `anthropic`; hardware libs come from apt on the Pi a
 | `vault.py` | encrypted secrets (AES-GCM, `~/.config/bob/vault.json`), key sealed with `systemd-creds` in `/etc/credstore.encrypted/bob-vault` (+ `ImportCredential=` in bob.service) and a recovery code (scrypt); `vault.secret(name)` (vault, then env); `python3 vault.py migrate|status|list|set|delete|recover|new-recovery-code` (manual 33). Seal/unseal and ImportCredential verified on a real Pi 3 (Lyra); migration with fakes |
 | `profiles.py` | per-person profiles from `profiles.toml` (untracked; `[everyone]`, `[person.NAME]`): commands/deny, `max_speed` (lower only), chat, Claude model/effort/daily budget/own API key (vault name), about/goal; `[claude] per_person_keys_only` = no shared key (chats use the speaker's `ANTHROPIC_API_KEY_<NAME>`, Bob's own thinking the owner's); enforced in `Controller.handle`/`manual(by=)`, Claude's tools and speed in `Brain._for_person`; fails closed when broken; app hides via `/api/v1/me` + `AppState.may` (checked word for word against Python) (manual 32) |
 | `pins.py` | shared tablets (manual 34): `/pair shared` pairs a device that belongs to nobody (`DeviceStore` `shared`); `PinStore` (scrypt-hashed 4–8 digit PINs in `pins.json`, 5 wrong = 5 min lockout per person, re-read each check so `python3 pins.py set NAME` works live) and `Sessions` (in memory, per device, idle expiry `[stream] tablet_lock_minutes`). API `/people`, `/switch`, `/lock`, `/pin`, header `X-Bob-Session`; a locked tablet gets 423 for everything but status/me/people/switch/lock and `/estop`. App: `lock_screen.dart` (picker + PIN pad), `AppState.locked/tabletPerson/noteActivity` (idle lock), More, Tablet PIN. PINs are never typed into the console |
+| `manage_screen.dart` / `profile_form.dart` | the app's **Manage Bob** (owner only): People (edits `profiles.toml` via `Profiles.document()`/`save_document()`: written beside the file, loaded by Bob's own loader, swapped in only if valid, old file kept as `.bak`, comments not kept; `rev` refuses a save over someone else's change; a broken file is kept as `.broken`), Settings (`config.setting_info`, same `parse_setting`/`/set` path; `drive.*` hidden on purpose), Devices (`/devices`, `/pair`, `/pin` commands). API `/api/v1/admin/*` checks `_is_owner` on every call; Claude has no tool for any of it. The editor keeps a person's section to only what differs from "everyone" |
 | `nicknames.py` | display-only nicknames kept on Bob (`nicknames.json`, by real name, case-insensitive, tidied, 30 chars): `/me` `nickname`, `/people` `nicknames`, `POST /nickname`, `/nick` (owner lists/clears). The app shows `AppState.shown(name)`; identity, profiles, keys, logs and `/devices` always use the real name (manual 34) |
 | `dance.py` | `/dance`: `Dancer` runs out-and-back steps and in-place spins (each unit balanced, never cut in half by the clock), with sounds; operator-only, no Claude tool (manual 30; fakes only) |
 | `colors.py` | named colour patches in the camera picture (HSV masks, biggest blob per colour, bearing); `/color`, Claude's read-only `see_colors` tool, `/color follow COLOR` (`ColorFollower`: drives toward a colour until stopped; operator-only, no Claude tool) (manual 28; tested with synthetic pictures only) |
@@ -85,10 +86,10 @@ python3 -m venv /tmp/bobtest && /tmp/bobtest/bin/pip install -r requirements.txt
 
 To keep the Mac fast the Python suite can run on a spare Pi instead: `tools/remote_tests.sh adam@HOST [unittest args]` copies the project to `~/bob-tests` there (never `~/bob`) and runs it (the Dart tests stay on the Mac).
 
-Flutter (the owner's SDK is at `/Users/Adam/Documents/flutter`; add it to PATH):
+Flutter (the owner's SDK is at `/Users/Adam/Documents/Documents - David and Adam's MacBook Pro/flutter`, where iCloud moved it in December 2026; add it to PATH):
 
 ```bash
-export PATH="$PATH:/Users/Adam/Documents/flutter/bin"
+export PATH="$PATH:/Users/Adam/Documents/Documents - David and Adam's MacBook Pro/flutter/bin"
 cd app && flutter analyze && BOB_PYTHON=python3 flutter test          # 59 tests; against_python_test.dart starts the REAL Python server
 FLUTTER_XCODE_ARCHS=arm64 flutter build macos --release               # the universal build fails on the macOS 27 preview
 dart format lib test && dart fix --apply                              # keep analyze clean
@@ -115,8 +116,16 @@ After pulling: `./install.sh --service && sudo systemctl daemon-reload` if `bob.
   `dc_right_wheels`) live in `hardware.Tb6612`; all of it is tested with fakes only.
 - **Secrets** come from `vault.secret(NAME)` (the open vault, else the environment from `.env`): never read them with `os.environ` directly. The owner moves them with `python3 vault.py migrate` (verifies before removing anything).
 - **Profiles:** every way a person reaches Bob passes who they are: `handle(line, by, role)`, `manual(..., by=)` (app `app:LABEL`, shared console login, dashboard token name, Bluetooth `app:LABEL`); `Controls.post(text, person)` so Claude's tick follows the speaker's profile. The owner (`identity.owner`, "owner" token, local console/voice/gamepad/micro:bit) is never limited.
+- **Names and the owner (security review, 2026-12):** an app-only person can never be called `owner`, `console`, `gamepad`, `microbit`,
+  `everyone`, `someone` or `nobody` (`identity.RESERVED`); `Profiles.person_for` only treats those as Bob's own when they do NOT come from an
+  app device (`app:` prefix); a device with no recorded person is never the owner (`appapi._is_owner`), and one named like the owner reads as
+  `device NAME`. Reply bodies: the app API accepts 4 KB, Manage Bob's admin routes 64 KB. `/pair` output goes only to the person who asked
+  (`remote.PRIVATE_OUTPUT`; on Bob's own console through `LogBuffer.show`, which writes to `screen` and not `lines`), never to the log (every
+  paired app shows the log). A new name for a command must go in `profiles.ALIASES` and the app's copy, or a profile can be dodged (a test reads
+  the names from `bob.py`). The owner's profile never inherits `[everyone]`. Drive numbers are checked for NaN/infinity BEFORE clamping.
 - **Shared tablets:** the acting person on a shared device is the session's person (`app:NAME`), never the device; with no session it may only
-  stop Bob. Anything new in `handle_v1` must go below the locked-tablet check, and Bluetooth stays refused for shared devices.
+  stop Bob. Pages opened on top of the home screen close when it locks (`HomeScreen`), touches anywhere count as use (`main.dart`), and every full
+  page shows `EstopButton`. Anything new in `handle_v1` must go below the locked-tablet check, and Bluetooth stays refused for shared devices.
 - **Robot name:** `[robot] name` (empty = `[radio] name`, then "Bob") via `Config.robot_name()`: Claude's system prompt (`brain.system_prompt(name)`), alerts, app/pairing name, radio sender, and (in `config.load`) the text wake word and the mishearing aliases follow it. The openwakeword model is trained on "hey Bob" and does not.
 - **Think only on change:** `[brain] think_when = "change"` uses `ChangeGate` (picture change %, distance, mail, heartbeat). Sleep mode uses
   stricter thresholds and blocks the AI's driving.

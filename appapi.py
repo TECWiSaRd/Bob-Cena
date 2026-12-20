@@ -16,6 +16,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import secrets
 import threading
@@ -146,7 +147,7 @@ class DeviceStore:
         import vault
         with self._lock:
             info = self.devices.get(ident)
-            if info is None:
+            if info is None or info.get("shared"):
                 return None
             v = vault.active()
             if v is not None:
@@ -173,6 +174,8 @@ class DeviceStore:
         from blecodec import short_id
         with self._lock:
             for ident, info in self.devices.items():
+                if info.get("shared"):                             # a Bluetooth message can't say who has switched in on a shared tablet
+                    continue
                 key = self._ble_key_of(ident, info)
                 if key and hmac.compare_digest(short_id(ident), str(short)):
                     return ident, key
@@ -190,6 +193,11 @@ class DeviceStore:
                 return None
             if on:
                 self.devices[hit]["shared"] = True
+                self.devices[hit].pop("ble_key", None)             # it was one person's: on a shared tablet it would act as them, locked or not
+                import vault
+                v = vault.active()
+                if v is not None:
+                    v.delete(ble_vault_name(hit))
             else:
                 self.devices[hit].pop("shared", None)
             self._save()
@@ -212,6 +220,18 @@ class DeviceStore:
         if v is not None:
             v.delete(ble_vault_name(hit))                          # its Bluetooth key goes with it
         return True
+
+    def listing(self) -> list[dict]:
+        """The paired devices for the app's editor: name, who they are for, whether shared, minutes since last use."""
+        out = []
+        with self._lock:
+            for ident, info in sorted(self.devices.items()):
+                seen = info.get("last_seen")
+                who = Principal.from_dict(info.get("principal"))
+                out.append({"name": ident, "shared": bool(info.get("shared")), "person": who.display if who else None,
+                            "kind": who.kind if who else None, "by": info.get("by") or "",
+                            "minutes_ago": None if not seen else max(0, int((self._clock() - seen) / 60))})
+        return out
 
     def describe(self) -> list[str]:
         out = []
@@ -301,9 +321,10 @@ class Pairing:
 # ---- the version-1 HTTP API (called from stream.py's request handler) -------------------------------------------------
 API_VERSION = 1
 MAX_BODY = 4096
+ADMIN_MAX_BODY = 65536         # Manage Bob saves the whole profiles document at once
 
 
-def _read_json(h) -> dict | None:
+def _read_json(h, limit: int = MAX_BODY) -> dict | None:
     """The JSON object in the request body, or None after sending an error reply."""
     if "application/json" not in h.headers.get("Content-Type", ""):
         h._json({"error": "JSON only"}, 415)
@@ -314,9 +335,9 @@ def _read_json(h) -> dict | None:
         h.close_connection = True
         h._json({"error": "Content-Length required"}, 411)
         return None
-    if n < 0 or n > MAX_BODY:
+    if n < 0 or n > limit:
         h.close_connection = True
-        h._json({"error": "bad request size"}, 413 if n > MAX_BODY else 400)
+        h._json({"error": "bad request size"}, 413 if n > limit else 400)
         return None
     try:
         body = json.loads(h.rfile.read(n) or b"{}")
@@ -353,6 +374,80 @@ def authenticate(h, server) -> str | None:
 
 
 SESSION_HEADER = "X-Bob-Session"
+
+
+def _is_owner(c, label: str | None, is_device: bool, who: str, server=None) -> bool:
+    """Is this request from the owner? Judged by Bob's own profile code, the same as everything else. A device paired before people
+    were recorded belongs to nobody in particular, so it is never the owner (re-pair it: /pair)."""
+    profiles = getattr(c, "profiles", None)
+    if profiles is None or label is None:
+        return False
+    if is_device and server is not None and not server.devices.is_shared(who) and server.devices.principal_of(who) is None:
+        return False
+    return bool(profiles.for_request(f"app:{label}" if is_device else str(who), "dashboard").owner)
+
+
+def _admin(h, server, c, path: str, method: str, label: str | None, is_device: bool, who: str):
+    """The app's Manage Bob: profiles, live settings, devices and PINs. Owner only (checked here, every time); each change goes through
+    the same code the console commands use, so the same rules and limits apply. Claude has no way to reach any of this."""
+    body = _read_json(h, ADMIN_MAX_BODY) if method == "POST" else {}      # (read first, or an unread body spoils the next request)
+    if body is None:
+        return None
+    if not _is_owner(c, label, is_device, who, server):
+        return h._json({"error": "only the owner can manage Bob"}, 403)
+    if path == "/admin/profiles" and method == "GET":
+        from profiles import FEATURES, default_key_name
+        doc = c.profiles.document()
+        doc["features"] = [{"word": w, "label": t} for w, t in FEATURES]
+        doc["key_names"] = {p: default_key_name(p) for p in list(doc["people"]) + [doc["owner"]]}
+        return h._json(doc)
+    if path == "/admin/profiles" and method == "POST":
+        try:
+            message = c.profiles.save_document(body)
+        except ValueError as e:
+            return h._json({"error": str(e)}, 400)
+        except OSError as e:
+            log.error("couldn't write profiles.toml: %s", e)
+            return h._json({"error": "Bob couldn't write profiles.toml (see his log); nothing changed"}, 500)
+        log.info("ADMIN %s saved profiles.toml: %s", label, message)
+        return h._json({"ok": True, "message": message})
+    if path == "/admin/settings" and method == "GET":
+        import config
+        return h._json({"settings": config.setting_info(c.cfg)})
+    if path == "/admin/settings" and method == "POST":
+        import config
+        key, value = str(body.get("key", "")), str(body.get("value", ""))
+        section, _, setting = key.partition(".")
+        if section in config.APP_HIDDEN_SECTIONS or (section, setting) not in config.LIVE_SETTINGS:
+            return h._json({"error": f"{key} can't be changed from the app"}, 400)
+        try:
+            config.parse_setting(section, setting, value)
+        except ValueError as e:
+            return h._json({"error": str(e)}, 400)
+        output = c.set_command(f"{key} {value}", "owner")
+        log.info("ADMIN %s: %s", label, output)
+        return h._json({"ok": True, "output": output})
+    if path == "/admin/devices" and method == "GET":
+        return h._json({"devices": server.devices.listing(), "pins": server.pins.people(), "lock_after": int(server.sessions.idle)})
+    if path == "/admin/devices" and method == "POST":
+        op, device = str(body.get("op", "")), str(body.get("name", ""))
+        if op == "remove":
+            command = f"/devices remove {device}"
+        elif op == "share":
+            command = f"/devices share {device} {'on' if body.get('on') else 'off'}"
+        elif op == "clear_pin":
+            command = f"/pin clear {device}"
+        else:
+            return h._json({"error": "unknown operation"}, 400)
+        output = c.handle(command, by=None, role="owner")
+        log.info("ADMIN %s: %s -> %s", label, command, output)
+        return h._json({"ok": True, "output": output})
+    if path == "/admin/pair" and method == "POST":
+        person = "shared" if body.get("shared") else str(body.get("person", "")).strip()
+        output = c.handle(f"/pair {person}".strip(), by=None, role="owner")
+        log.info("ADMIN %s made a pairing code for %s", label, person or "the owner")
+        return h._json({"output": output})
+    return h._json({"error": "not found"}, 404)
 
 
 def _locked_tablet(h, server, c, who: str, path: str, method: str):
@@ -492,6 +587,8 @@ def handle_v1(h, server, method: str, url, query) -> None:
         if shared:
             reply.update(shared=True, locked=label is None, lock_after=int(server.sessions.idle))
         return h._json(reply)
+    if path.startswith("/admin/"):
+        return _admin(h, server, c, path, method, label, is_device, who)
     if path == "/people" and method == "GET":
         names = server.pins.people()
         nicks = {n: server.nicknames.get(n) for n in names if server.nicknames.get(n)}
@@ -516,12 +613,12 @@ def handle_v1(h, server, method: str, url, query) -> None:
         if body is None:
             return
         try:
-            left = max(-1.0, min(1.0, float(body.get("left", 0))))
-            right = max(-1.0, min(1.0, float(body.get("right", 0))))
-        except (ValueError, TypeError):
+            left, right = float(body.get("left", 0)), float(body.get("right", 0))
+        except (ValueError, TypeError, OverflowError):                      # (a number too big for a float is an OverflowError)
             return h._json({"error": "bad request"}, 400)
-        if left != left or right != right:                                  # NaN
+        if not (math.isfinite(left) and math.isfinite(right)):              # NaN and infinity are refused, not clamped to full speed
             return h._json({"error": "bad request"}, 400)
+        left, right = max(-1.0, min(1.0, left)), max(-1.0, min(1.0, right))
         if left == 0 and right == 0:
             c.drive.stop()
             return h._json({"output": ""})

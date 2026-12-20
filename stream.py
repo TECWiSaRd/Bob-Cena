@@ -10,6 +10,7 @@ every request must carry ?token=<value>.
 from __future__ import annotations
 
 import json
+import math
 import select
 import socket
 import logging
@@ -24,6 +25,7 @@ import ssl
 from pathlib import Path
 
 import appapi
+import identity
 import nicknames
 import pins
 from access import AccessPolicy, Lockout
@@ -280,7 +282,16 @@ class StreamServer:
     def person_label(self, who: str) -> str:
         """The name to show for whoever made a request: the person a paired device belongs to, else the device or token name."""
         person = self.devices.principal_of(who) if who in self.devices.devices else None
-        return person.display if person else who
+        if person:
+            return person.display
+        if who in self.devices.devices:
+            # A device paired before people were recorded: its name is whatever the device called itself, so it must never read as
+            # the owner (or as one of Bob's own names), however it was named.
+            owner = (getattr(getattr(self.controller, "identity", None), "owner", "")
+                     or getattr(getattr(self.controller, "profiles", None), "owner_name", ""))
+            if who.casefold() in identity.RESERVED or (owner and who.casefold() == owner.casefold()):
+                return f"device {who}"
+        return who
 
     def note_user(self, name: str) -> None:
         """Log the first request from each person every 10 minutes, so the log shows who is using the dashboard."""
@@ -385,13 +396,15 @@ class StreamServer:
                     if url.path == "/api/cmd":
                         return self._json({"output": server.run_command(body.get("cmd", ""), by=self.user)})
                     if url.path == "/api/drive":
-                        left = max(-1.0, min(1.0, float(body.get("left", 0))))
-                        right = max(-1.0, min(1.0, float(body.get("right", 0))))
+                        left, right = float(body.get("left", 0)), float(body.get("right", 0))
+                        if not (math.isfinite(left) and math.isfinite(right)):      # NaN or infinity: refuse, don't clamp to full speed
+                            return self._json({"error": "bad request"}, 400)
+                        left, right = max(-1.0, min(1.0, left)), max(-1.0, min(1.0, right))
                         if left == 0 and right == 0:
                             server.controller.drive.stop()
                             return self._json({"output": ""})
                         return self._json({"output": server.controller.manual(left, right, 0.4, by=self.user)})
-                except (ValueError, TypeError):
+                except (ValueError, TypeError, OverflowError):
                     return self._json({"error": "bad request"}, 400)
                 self._send(404, b"not found", "text/plain")
 

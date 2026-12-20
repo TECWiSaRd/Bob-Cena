@@ -51,12 +51,12 @@ class DrawingWhileOthersLog(unittest.TestCase):
         """A traceback from the Pi: RuntimeError: deque mutated during iteration, in ConsoleUI.draw. It ended Bob's console."""
         buf = console.LogBuffer()
         for i in range(3000):
-            buf.lines.append((20, "X", f"line {i}"))
+            buf.screen.append((20, "X", f"line {i}"))                 # (what the screen draws from)
         stop = threading.Event()
 
         def spam():
             while not stop.is_set():
-                buf.lines.append((20, "X", "new line"))
+                buf.screen.append((20, "X", "new line"))
 
         worker = threading.Thread(target=spam, daemon=True)
         worker.start()
@@ -68,6 +68,34 @@ class DrawingWhileOthersLog(unittest.TestCase):
         ui._attr = lambda level, tag: 0
         for _ in range(300):
             ui.draw()
+
+
+class PrivateAnswers(unittest.TestCase):
+    def test_the_owners_own_pairing_code_is_shown_to_them_and_never_logged(self):
+        # /pair typed on Bob's own console makes an OWNER code. It used to go through the log, which every paired app and everyone on the
+        # shared console can read.
+        import logging
+        import types
+        buf, heard = console.LogBuffer(), []
+        buf.setFormatter(logging.Formatter("%(message)s"))
+        buf.listeners.append(lambda level, tag, line: heard.append(line))
+        logger = logging.getLogger("bob")
+        old = logger.level
+        logger.setLevel(logging.INFO)
+        logger.addHandler(buf)
+        self.addCleanup(logger.setLevel, old)
+        self.addCleanup(logger.removeHandler, buf)
+        ui = console.ConsoleUI.__new__(console.ConsoleUI)
+        ui.logbuf = buf
+        ui.ctrl = types.SimpleNamespace(handle=lambda line: "Pairing code: K7PQ-2M9X-4TWD\n  Good for 5 minutes" if "pair" in line.lower() else "speed 0.5")
+        for line in ("/pair", "/PAIR Kai", "/pair shared", "  /pair"):
+            buf.lines.clear(), buf.screen.clear(), heard.clear()
+            ui.submit(line)
+            self.assertIn("K7PQ", str(list(buf.screen)), line)
+            self.assertNotIn("K7PQ", str(list(buf.lines)) + str(heard), line)
+        ui.submit("/speed")                                                # everything else is logged as before
+        self.assertIn("speed 0.5", str(list(buf.lines)))
+        self.assertIn("speed 0.5", str(list(buf.screen)))
 
 
 if __name__ == "__main__":

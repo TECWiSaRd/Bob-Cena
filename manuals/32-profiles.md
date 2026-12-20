@@ -52,7 +52,8 @@ or the name after `TOKEN_` for a dashboard token. Upper or lower case doesn't ma
 **The words in `commands` and `deny`:** any console command without its slash (`dance`, `color`, `music`, `sleep`, `shutdown`, `set`...), plus
 - `drive`: driving by hand (the app's stick, W A S D, `/fwd` `/back` `/left` `/right` `/move` `/strafe` `/drive`, Bluetooth), **and** Claude
   moving while he answers them;
-- `follow`, `goto`, `music`, `lights`, `radio`, `recall`: the command **and** Claude's matching tool while he answers them.
+- `follow` (with `/find`), `lights` (that is `/home`), `goto`, `music`, `radio`, `recall`: the command **and** Claude's matching tool while he
+  answers them. Other names of a command count too: `face` also covers `/faces`.
 
 The emergency stop, `/help` and `/me` always work for everyone.
 
@@ -64,6 +65,7 @@ The emergency stop, `/help` and `/me` always work for everyone.
 - **The app** asks Bob what its person may do (`/api/v1/me`) and hides the switches they can't use, says when driving or chatting is off, and
   shows "You are Kai" on the More page. Bob checks every command anyway: hiding is only so the screen makes sense.
 - **A broken `profiles.toml` fails safe:** until it is fixed, everyone except you can only use the emergency stop. `/check` and the log say why.
+- **You don't follow `[everyone]`.** Its notes, model and key are for guests; only your own section counts for you.
 - The voice (the microphone), the Xbox controller, the micro:bit and the local console count as the owner.
 
 ## Real-Pi checklist
@@ -90,3 +92,32 @@ Then:
 - The shared `ANTHROPIC_API_KEY` is never used, and a friend with no key is told to ask you.
 - If a friend's key is refused, only that friend's chats stop (Bob tells them); if yours is refused, Bob's AI pauses and the log names the secret to replace.
 - `/check` shows whether your own key is in place.
+
+## Managing it from the app (Manage Bob)
+
+You can also do all of this in the Bob app, without editing a file. As the **owner**, open **More, Manage Bob**:
+
+- **People:** everyone with a profile, plus "Everyone else" (what people with no profile get). Tap one to switch features on and off, set a
+  top speed, allow or stop talking to Claude, pick the Claude model and effort, set a daily budget, and write "about" and "goal" notes.
+  **Add a person** creates a profile; **Remove this profile** deletes it. The "Everyone uses their own Claude key" switch is the
+  `per_person_keys_only` setting above.
+- **Settings:** the same live settings `/set` changes (manual 15): tap one to change it. They apply at once and are kept for next time.
+  Wheel inversion, pins, speed caps and move times are **not** here, on purpose: they stay in `config.local.toml` on the Pi.
+- **Devices:** paired devices (make one a shared tablet, or remove it), **Pair a person** and **Pair a shared tablet** (shows the code
+  to type into the other device), and who has a tablet PIN (with **Clear PIN**).
+
+How it stays safe:
+
+- **Only the owner.** Bob checks who is asking on every call, so a friend who somehow opened the screen could change nothing. On a shared
+  tablet it only works switched in as the owner. Claude has no way to reach any of it.
+- **Checked before it is saved.** Bob writes your change beside the real file, loads it with his own rules, and only swaps it in if it is
+  fine. A bad value is refused with the reason and nothing changes. The file before the save is kept as `profiles.toml.bak`.
+- **It won't undo someone else's change.** If the file was edited on the Pi, or saved from another screen, since you opened the page, Bob
+  refuses and tells you what to do.
+- **If the file is broken,** the app can't show what was in it. Saving asks first, because anyone's limits that aren't shown are lost, and keeps
+  the broken file as `profiles.toml.broken`.
+- **Comments in `profiles.toml` are not kept** when the app saves it (the app rewrites the file). Keep notes in the "about" box, or in the
+  `.bak` copy. If you like hand-editing the file, you still can: `/profile reload` picks it up.
+- **A person's section holds only what makes them different** from "Everyone else", so changing everyone's setting later still reaches them.
+- **Claude keys are not typed into the app.** Store them on the Pi with `python3 vault.py set ANTHROPIC_API_KEY_NAME` (manual 33); the app
+  shows the name each person's key goes under.

@@ -27,7 +27,8 @@ class LogBuffer(logging.Handler):
 
     def __init__(self, maxlen: int = 3000):
         super().__init__()
-        self.lines: deque[tuple[int, str, str]] = deque(maxlen=maxlen)
+        self.lines: deque[tuple[int, str, str]] = deque(maxlen=maxlen)      # what everyone may see: the app and the shared console read this
+        self.screen: deque[tuple[int, str, str]] = deque(maxlen=maxlen)     # what the owner's own screen shows: the same, plus show()
         self.listeners: list = []     # callables(level, tag, line): the shared console streams new lines to its clients
 
     def emit(self, record: logging.LogRecord) -> None:
@@ -39,11 +40,18 @@ class LogBuffer(logging.Handler):
             return
         for line in text.splitlines():
             self.lines.append((record.levelno, tag, line))
+            self.screen.append((record.levelno, tag, line))
             for listener in list(self.listeners):
                 try:
                     listener(record.levelno, tag, line)
                 except Exception:
                     pass
+
+    def show(self, text: str) -> None:
+        """Put text on the owner's own screen only. Every paired app and everyone on the shared console can read the log, so an answer
+        meant for one person (a pairing code) must not go through it."""
+        for line in text.splitlines():
+            self.screen.append((logging.INFO, "PRIVATE", line))
 
 
 class ConsoleUI:
@@ -89,7 +97,7 @@ class ConsoleUI:
         need = rows + self.scroll
         # Other threads log all the time. Walking the live list while one adds a line raises "deque mutated during iteration"
         # and used to take the whole console (and Bob) down, so draw from a copy.
-        for level, tag, line in reversed(list(self.logbuf.lines)):
+        for level, tag, line in reversed(list(getattr(self.logbuf, "screen", self.logbuf.lines))):
             attr = self._attr(level, tag)
             parts = textwrap.wrap(line, w - 1, subsequent_indent="           ") or [""]
             wrapped[:0] = [(attr, p) for p in parts]
@@ -163,7 +171,10 @@ class ConsoleUI:
             out = self.ctrl.handle(line)
         except Exception as e:
             out = f"error: {e}"
-        if out:
+        from remote import is_private                    # (remote.py is installed next to this file for friends too)
+        if out and is_private(line):
+            self.logbuf.show(out)
+        elif out:
             log.info("%s", out)
 
     def drive_key(self, ch) -> None:

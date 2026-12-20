@@ -48,7 +48,35 @@ class LockScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 24),
-          if (s.tabletPeople.isEmpty)
+          if (!s.online && s.tabletPeople.isEmpty)
+            Column(
+              key: const Key('lock-offline'),
+              children: [
+                Text(
+                  "Can't reach ${s.profile?.name ?? 'Bob'} right now.",
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'This tablet stays locked until he is back. The stop button can\'t reach him either: '
+                  'if he is moving, stop him at the robot.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: scheme.onSurfaceVariant),
+                ),
+                const SizedBox(height: 16),
+                FilledButton.tonalIcon(
+                  key: const Key('lock-retry'),
+                  onPressed: s.poll,
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Try again'),
+                ),
+              ],
+            )
+          else if (s.tabletPeople.isEmpty)
             Text(
               'Nobody has a PIN yet. On your own phone or computer open the Bob app, '
               'then More, Tablet PIN. (Or the owner, on the Pi: python3 pins.py set NAME.)',

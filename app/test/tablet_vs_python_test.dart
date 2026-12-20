@@ -26,6 +26,14 @@ void main() {
       profile.user,
       isNull,
     ); // a shared tablet belongs to nobody, whatever was typed
+    expect(
+      profile.shared,
+      isTrue,
+    ); // and it remembers that, so it stays locked even when Bob can't be reached
+    final personal = BobClient(host: '127.0.0.1', port: py.port);
+    final mine = await personal.pair(await py.codeFor('adam'), "Adam's Mac");
+    personal.close();
+    expect(mine.shared, isFalse);
     tablet = BobClient.fromProfile(profile);
   });
 

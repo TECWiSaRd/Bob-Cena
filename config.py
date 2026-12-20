@@ -471,6 +471,54 @@ LIVE_SETTINGS = {
 }
 
 
+# Live settings the app's editor leaves out: wheel inversion is permanent hardware set-up, not a preference.
+APP_HIDDEN_SECTIONS = {"drive"}
+
+
+# What each one is, in plain words, for the app's editor (a test checks none is missing).
+SETTING_LABELS = {
+    "colors.min_percent": "Smallest colour patch to notice (% of the picture)",
+    "colors.min_saturation": "How strong a colour must be",
+    "colors.min_value": "How bright a colour must be",
+    "colors.white_saturation": "White: most colour allowed",
+    "colors.white_value": "White: how bright it must be",
+    "colors.black_value": "Black: how dark it must be",
+    "colors.follow_speed": "Following a colour: speed",
+    "colors.follow_percent": "Following a colour: stop when it fills this % of the picture",
+    "colors.follow_distance_cm": "Following a colour: stop this far away (cm, 0 = off)",
+    "colors.follow_search_s": "Following a colour: how long to look for it (seconds, 0 = until he finds it)",
+    "colors.follow_search_speed": "Following a colour: turning speed while looking (0 = automatic)",
+    "brain.tick_seconds": "Pause between Bob's thoughts (seconds)",
+    "brain.think_when": "When Bob thinks: all the time, or when something changes",
+    "brain.idle_max_s": "Longest he goes without thinking when nothing changes (seconds)",
+    "brain.change_percent": "How much the picture must change to count (%)",
+    "brain.change_distance_cm": "How much the distance must change to count (cm)",
+    "brain.max_steps_per_tick": "Most steps in one thought",
+    "brain.effort": "How hard Claude thinks (more costs more)",
+    "brain.fallbacks": "Try another Claude model when one can't answer",
+}
+
+
+def setting_info(cfg) -> list[dict]:
+    """The live settings for the app's editor: key, a plain label, current value, kind (bool, int, number, text, choice) and its limits."""
+    rows = []
+    for (section, key), bounds in LIVE_SETTINGS.items():
+        if section in APP_HIDDEN_SECTIONS:
+            continue
+        default = getattr(getattr(Config(), section), key)
+        kind = "bool" if isinstance(default, bool) else "int" if isinstance(default, int) else \
+            "number" if isinstance(default, float) else "text"
+        choices = CHOICES.get((section, key))
+        name = f"{section}.{key}"
+        row = {"key": name, "label": SETTING_LABELS.get(name, name), "value": getattr(getattr(cfg, section), key), "kind": "choice" if choices else kind}
+        if bounds:
+            row["min"], row["max"] = bounds
+        if choices:
+            row["choices"] = list(choices)
+        rows.append(row)
+    return rows
+
+
 def parse_setting(section: str, key: str, text: str):
     """The typed value for `/set section.key text`. Raises ValueError with a plain sentence if it can't be used."""
     if (section, key) not in LIVE_SETTINGS:

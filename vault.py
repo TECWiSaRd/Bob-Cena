@@ -290,10 +290,10 @@ class Vault:
         rec = doc.get("recovery")
         if not rec:
             raise VaultError("this vault has no recovery code")
-        params = {k: int(rec[k]) for k in ("n", "r", "p")}
         try:
+            params = {k: int(rec[k]) for k in ("n", "r", "p")}
             key = decrypt(code_key(code, _unb64(rec["salt"]), params), rec, WRAP_AAD)
-        except VaultError as e:
+        except (VaultError, KeyError, ValueError, TypeError) as e:
             raise VaultError("that recovery code doesn't open this vault") from e
         return cls._from_key(path, doc, key)
 
@@ -305,7 +305,7 @@ class Vault:
             raise VaultError(f"there is no vault at {path} (python3 vault.py migrate makes one)") from e
         except (OSError, ValueError) as e:
             raise VaultError(f"the vault file {path} can't be read: {e}") from e
-        if doc.get("v") != VERSION or "secrets" not in doc:
+        if not isinstance(doc, dict) or doc.get("v") != VERSION or not isinstance(doc.get("secrets"), dict):
             raise VaultError(f"{path} isn't a vault this version of Bob understands")
         return doc
 

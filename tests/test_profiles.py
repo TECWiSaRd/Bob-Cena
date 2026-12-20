@@ -99,6 +99,37 @@ class WhatTheyMayDo(Case):
         self.assertEqual((me.claude_model, me.about), ("opus", "The owner."))
         self.assertTrue(p.for_person("adam").owner)                  # his login name is the owner too
 
+    def test_the_owner_does_not_pick_up_what_is_written_for_guests(self):
+        p = self.profiles('[everyone]\nabout = "A guest."\ngoal = "Be brief."\nclaude_model = "haiku"\napi_key = "GUEST"\ndaily_usd = 0.5\n'
+                          '[person.adam]\nclaude_effort = "high"\n[person.kai]\n')
+        me, kai = p.for_person(OWNER), p.for_person("kai")
+        self.assertEqual((me.about, me.goal, me.claude_model, me.api_key, me.claude_effort), ("", "", "", "", "high"))
+        self.assertEqual((kai.about, kai.claude_model, kai.api_key), ("A guest.", "haiku", "GUEST"))
+
+    def test_every_name_of_a_command_is_blocked_together(self):
+        # Found in review: denying "face" left /faces working. Read the names from bob.py itself, so a new one can't be forgotten.
+        import re
+        src = (Path(__file__).resolve().parent.parent / "bob.py").read_text()
+        body = src[src.index("    def handle(self"):]
+        body = body[:body.index("\n    def ", 10)]
+        groups = [re.findall(r'"([^"]+)"', m) for m in re.findall(r"^ {12}case ([^:]+):", body, re.M)]
+        self.assertGreater(len(groups), 50)
+        for names in groups:
+            self.assertLessEqual(len({profiles.ALIASES.get(n, n) for n in names}), 1, names)
+        everything = {n for names in groups for n in names} | {"ask", "tell"}
+        for word, _ in profiles.FEATURES:                                   # and every switch in the app's editor blocks something real
+            self.assertTrue(word in profiles.TOOL_FEATURE.values() or word in everything, word)
+
+    def test_blocking_lights_or_follow_blocks_the_command_as_well_as_claudes_tool(self):
+        p = self.profiles('[person.kai]\ndeny = ["lights", "follow"]\n').for_person("kai")
+        for word in ("home", "lights", "follow", "find"):
+            self.assertFalse(p.allows(word), word)
+        self.assertFalse(p.allows_tool("home") or p.allows_tool("find_person"))
+
+    def test_odd_numbers_are_not_a_budget(self):
+        for bad in ("nan", "inf", "-inf"):
+            self.assertIn("ordinary number", self.profiles(f"[person.kai]\ndaily_usd = {bad}\n").problem, bad)
+
     def test_deny_wins_and_a_command_list_is_all_they_get(self):
         p = self.profiles()
         sam = p.for_person("sam")

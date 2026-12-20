@@ -21,12 +21,34 @@ class BobApiException implements Exception {
   String toString() => message;
 }
 
+/// What the Manage Bob screens need from Bob. [BobClient] is the real one; tests use a pretend one.
+abstract class ManageApi {
+  /// profiles.toml as the editor sees it: keys_only, everyone, people, features, key_names, owner, problem.
+  Future<Map<String, dynamic>> adminProfiles();
+
+  /// Save a whole document {keys_only, everyone, people}. Bob checks it with his own rules and refuses a bad one (the message says why).
+  Future<void> saveAdminProfiles(Map<String, dynamic> doc);
+
+  /// The settings that can change while Bob runs: key, value, kind (bool, int, number, text, choice), min, max, choices.
+  Future<List<Map<String, dynamic>>> adminSettings();
+  Future<String> setAdminSetting(String key, String value);
+
+  /// {devices: [{name, shared, person, kind, by, minutes_ago}], pins: [names], lock_after}
+  Future<Map<String, dynamic>> adminDevices();
+
+  /// {op: remove|share|clear_pin, name, on}: returns Bob's answer.
+  Future<String> adminDeviceOp(Map<String, dynamic> body);
+
+  /// A pairing code for [person] (or yours), or for a shared tablet. Returns Bob's text, which contains the code.
+  Future<String> adminPair({String? person, bool shared = false});
+}
+
 /// Talks to one Bob over HTTPS, accepting only the certificate it was paired with.
 ///
 /// Before pairing there is nothing to pin yet, so the first certificate seen is remembered and every later connection in the
 /// same pairing must present the same one; the pairing proof then ties that certificate to the code on Bob's console, which a
 /// man in the middle cannot know.
-class BobClient {
+class BobClient implements ManageApi {
   BobClient({
     required this.host,
     required this.port,
@@ -178,6 +200,9 @@ class BobClient {
       device: (reply['device'] ?? deviceName).toString(),
       // Bob says who this device now belongs to; an invite made for someone wins over what was typed.
       user: reply['user']?.toString(),
+      shared:
+          reply['shared'] ==
+          true, // a tablet for everyone: it opens on the lock screen, even when Bob can't be reached
     );
   }
 
@@ -204,6 +229,62 @@ class BobClient {
       (((await _json('GET', '/api/v1/people'))['people'] as List?) ?? const [])
           .map((e) => '$e')
           .toList();
+
+  // ---- Manage Bob (owner only: Bob refuses everyone else) ------------------------------------------------------------
+  @override
+  Future<Map<String, dynamic>> adminProfiles() =>
+      _json('GET', '/api/v1/admin/profiles');
+
+  @override
+  Future<void> saveAdminProfiles(Map<String, dynamic> doc) => _json(
+    'POST',
+    '/api/v1/admin/profiles',
+    body: {
+      'keys_only': doc['keys_only'] == true,
+      'everyone': doc['everyone'] ?? <String, dynamic>{},
+      'people': doc['people'] ?? <String, dynamic>{},
+      if (doc['rev'] != null) 'rev': doc['rev'],
+    },
+  );
+
+  @override
+  Future<List<Map<String, dynamic>>> adminSettings() async => [
+    for (final r
+        in ((await _json('GET', '/api/v1/admin/settings'))['settings']
+                as List?) ??
+            const [])
+      Map<String, dynamic>.from(r as Map),
+  ];
+
+  @override
+  Future<String> setAdminSetting(String key, String value) async =>
+      ((await _json(
+                'POST',
+                '/api/v1/admin/settings',
+                body: {'key': key, 'value': value},
+              ))['output'] ??
+              '')
+          .toString();
+
+  @override
+  Future<Map<String, dynamic>> adminDevices() =>
+      _json('GET', '/api/v1/admin/devices');
+
+  @override
+  Future<String> adminDeviceOp(Map<String, dynamic> body) async =>
+      ((await _json('POST', '/api/v1/admin/devices', body: body))['output'] ??
+              '')
+          .toString();
+
+  @override
+  Future<String> adminPair({String? person, bool shared = false}) async =>
+      ((await _json(
+                'POST',
+                '/api/v1/admin/pair',
+                body: {if (shared) 'shared': true else 'person': person ?? ''},
+              ))['output'] ??
+              '')
+          .toString();
 
   /// The people on the lock screen with the nicknames they chose: {"people": [...], "nicknames": {"Kai": "Dino Boy"}}.
   Future<Map<String, dynamic>> peopleInfo() => _json('GET', '/api/v1/people');

@@ -121,6 +121,18 @@ class RemoteTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: self.says(c, "ok: /say hi")))             # the answer arrives in the log
         self.assertIn("alex (operator)", c.status_line())
 
+    def test_a_pairing_code_goes_only_to_the_person_who_asked(self):
+        # Found in a security review: the answer to /pair was logged, and the log is shown in every paired app, so anyone watching could
+        # have used the code. It now goes only to the person who asked.
+        self.ctrl.handle = lambda line, by=None, role="owner": "Pairing code for alex: K7PQ-2M9X-4TWD" if line.startswith("/pair") else None
+        a = self.connect((OWNER_UID + 1, "alex", {"bobops"}))
+        b = self.connect((OWNER_UID + 2, "sam", {"bobview"}))
+        a.handle("/pair")
+        self.assertTrue(wait_for(lambda: self.says(a, "K7PQ-2M9X-4TWD")))
+        time.sleep(0.3)
+        self.assertFalse(self.says(b, "K7PQ-2M9X-4TWD"))
+        self.assertFalse(any("K7PQ" in line for _, _, line in list(self.logbuf.lines)))
+
     def test_everyone_sees_everyones_commands(self):
         a = self.connect((OWNER_UID + 1, "alex", {"bobops"}))
         b = self.connect((OWNER_UID + 2, "kai", {"bobview"}))

@@ -28,6 +28,11 @@ class BobApp extends StatelessWidget {
       theme: bobTheme(Brightness.light),
       darkTheme: bobTheme(Brightness.dark),
       themeMode: mode,
+      // Any touch, on any page or dialog, restarts a shared tablet's idle countdown to the lock screen.
+      builder: (context, child) => Listener(
+        onPointerDown: (_) => context.read<AppState>().noteActivity(),
+        child: child,
+      ),
       home: Consumer<AppState>(
         builder: (context, s, _) {
           if (s.loading) {

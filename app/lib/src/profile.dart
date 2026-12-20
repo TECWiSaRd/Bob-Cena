@@ -15,6 +15,7 @@ class BobProfile {
     this.user,
     this.bleKey,
     this.bleDevice,
+    this.shared = false,
   });
 
   final String name;
@@ -30,12 +31,18 @@ class BobProfile {
   final String?
   bleDevice; // the short id Bob knows this device by in Bluetooth messages
 
+  /// Is this a tablet everyone shares (paired with /pair shared)? Remembered here so that a tablet which can't reach Bob still shows its
+  /// lock screen instead of turning into a personal device; kept in step with what Bob says whenever he answers.
+  final bool shared;
+
   BobProfile copyWith({
     String? host,
     int? port,
     String? user,
     String? bleKey,
     String? bleDevice,
+    bool? shared,
+    bool forgetBluetooth = false,
   }) => BobProfile(
     name: name,
     host: host ?? this.host,
@@ -44,8 +51,9 @@ class BobProfile {
     token: token,
     device: device,
     user: user ?? this.user,
-    bleKey: bleKey ?? this.bleKey,
-    bleDevice: bleDevice ?? this.bleDevice,
+    bleKey: forgetBluetooth ? null : bleKey ?? this.bleKey,
+    bleDevice: forgetBluetooth ? null : bleDevice ?? this.bleDevice,
+    shared: shared ?? this.shared,
   );
 
   Map<String, dynamic> toJson() => {
@@ -58,6 +66,7 @@ class BobProfile {
     if (user != null) 'user': user,
     if (bleKey != null) 'bleKey': bleKey,
     if (bleDevice != null) 'bleDevice': bleDevice,
+    if (shared) 'shared': true,
   };
 
   static BobProfile? fromJson(Object? data) {
@@ -73,6 +82,7 @@ class BobProfile {
         user: data['user'] as String?,
         bleKey: data['bleKey'] as String?,
         bleDevice: data['bleDevice'] as String?,
+        shared: data['shared'] == true,
       );
     } catch (_) {
       return null;

@@ -10,6 +10,7 @@ stdout, one JSON object per line:
                                                                             Bluetooth side would (blelink.BleCore on the same device list)
     stdin   profile-file PATH        ->  {"ok": true}                       use this profiles.toml (profiles.Profiles), as Bob would
     stdin   profile-allows NAME W..  ->  {"allows": {"W": true, ...}}       what Bob's own profile code decides for that person
+    stdin   profiles-file     ->  {"text": "..."}                      the profiles.toml Bob now has on disk
     stdin   code-shared       ->  {"code": ...}                        a code that pairs a shared tablet (/pair shared)
     stdin   pin NAME PIN      ->  {"ok": true}                         give NAME a PIN for shared tablets (as python3 pins.py set does)
     stdin   quit     ->  exits
@@ -32,7 +33,8 @@ from appapi import show_code  # noqa: E402
 
 class FakeController:
     def __init__(self):
-        self.cfg = SimpleNamespace(radio=SimpleNamespace(name="TestBob"), ble=SimpleNamespace(enabled=True))
+        self.cfg = config.Config()                          # a real one: the app's Manage Bob lists the real live settings
+        self.cfg.radio.name, self.cfg.ble.enabled = "TestBob", True
         self.handled, self.moves = [], []
         self.drive = SimpleNamespace(stop=lambda: self.moves.append("stop"), estop=threading.Event(), speed_cap=0.8)
         self.controls = SimpleNamespace(auto=False)
@@ -45,6 +47,10 @@ class FakeController:
     def handle(self, line, by=None, role="owner"):
         self.handled.append([line, by])
         return f"did {line}"
+
+    def set_command(self, arg, role):
+        self.handled.append(["/set " + arg, None])
+        return f"did /set {arg}"
 
     def manual(self, left, right, seconds, by=None, **kw):
         self.moves.append([left, right])
@@ -64,6 +70,8 @@ def main() -> None:
     srv = stream.StreamServer(cfg, SimpleNamespace(capture_jpeg=picture), base=base)
     ctrl = FakeController()
     srv.controller = ctrl
+    from profiles import Profiles
+    ctrl.profiles = Profiles(base / "profiles.toml", "adam")          # the owner is adam: a device paired for adam is the owner
     srv.start_identity = Identity("adam", lambda: ["sam"])
     srv.status = lambda: {"mode": "AUTO", "thinking": False, "camera": "on", "mic": "off", "muted": False, "cap": 0.8,
                           "cost": 0.1, "model": "sonnet-5-5", "effort": "low", "version": "test", "rooms": ["Kitchen"],
@@ -82,6 +90,9 @@ def main() -> None:
         elif word.startswith("code-for "):
             person = srv.pairing.identity.resolve(word[len("code-for "):])
             print(json.dumps({"code": show_code(srv.pairing.new_code("test", person))}), flush=True)
+        elif word == "profiles-file":
+            path = ctrl.profiles.path
+            print(json.dumps({"text": path.read_text() if path.exists() else ""}), flush=True)
         elif word == "code-shared":
             print(json.dumps({"code": show_code(srv.pairing.new_code("test", shared=True))}), flush=True)
         elif word.startswith("pin "):

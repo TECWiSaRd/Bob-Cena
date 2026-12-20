@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -43,6 +44,32 @@ key = "not-this-one"
 
 
 @unittest.skipUnless(HAVE_CRYPTO, "needs the cryptography package")
+class JunkFiles(unittest.TestCase):
+    def test_a_junk_vault_file_is_a_clean_refusal_not_a_crash_at_startup(self):
+        # Found in a security review: a file holding [] or null raised AttributeError, which open_for_bob doesn't catch.
+        import tempfile
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        seal = vault.FileSeal(d / "key")
+        for junk in ("[]", "null", "0", '"x"', "{", "", '{"v": 1}', '{"v": 1, "secrets": 5}', "\x00" * 50):
+            (d / "v.json").write_text(junk)
+            with self.assertRaises(vault.VaultError, msg=junk):
+                vault.Vault.open(d / "v.json", seal)
+            self.assertIn("SECRET VAULT NOT OPEN", vault.open_for_bob(d / "v.json", seal), junk)
+        vault.set_active(None)
+
+    def test_a_damaged_recovery_part_is_a_clean_refusal(self):
+        import tempfile
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        v, code = vault.Vault.create(d / "v.json", vault.FileSeal(d / "key"), {"A": "1"})
+        doc = json.loads((d / "v.json").read_text())
+        doc["recovery"] = {"n": "x"}
+        (d / "v.json").write_text(json.dumps(doc))
+        with self.assertRaises(vault.VaultError):
+            vault.Vault.open_with_code(d / "v.json", code)
+
+
 class Case(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

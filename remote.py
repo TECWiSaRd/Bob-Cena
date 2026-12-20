@@ -112,9 +112,20 @@ ALIASES = {"h": "help", "?": "help", "stop": "estop", "hush": "pause", "go": "re
            "cam": "camera", "mic": "listen", "sensor": "range", "unmute": "mute", "exit": "quit"}
 
 
+# Commands whose answer must reach only the person who asked (a pairing code would let anyone reading the log pair as them).
+PRIVATE_OUTPUT = {"pair"}
+
+
 def canonical(cmd: str) -> str:
     cmd = cmd.strip().lower()
     return ALIASES.get(cmd, cmd)
+
+
+def is_private(line: str) -> bool:
+    """Must the answer to this console line be kept out of the log?"""
+    line = line.strip()
+    words = line[1:].split(None, 1) if line.startswith("/") else []
+    return bool(words) and canonical(words[0]) in PRIVATE_OUTPUT
 
 
 class RemoteConsole:
@@ -374,13 +385,15 @@ class RemoteConsole:
                 out = ctrl.handle(text, by=client.name, role=client.role)
             except Exception as e:
                 out = f"error: {e}"
-            if out:
+            if out and is_private(text):
+                client.send({"type": "notice", "text": out})                 # only to them: the log is shown in every paired app
+            elif out:
                 log.info("%s", out)
         elif kind == "manual":
             if ctrl.driving_for(client.name):
                 try:
                     raw = [float(msg.get(k, 0)) for k in ("l", "r")]
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     return
                 if not all(math.isfinite(v) for v in raw):      # NaN would otherwise clamp to full speed
                     return
