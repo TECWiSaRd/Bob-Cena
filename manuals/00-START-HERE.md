@@ -50,6 +50,7 @@ This folder has one manual for each part of Bob. Each manual is written so you c
 | 32 | [Profiles](32-profiles.md) | what each person may do: commands, speed, Claude, their own API key |
 | 33 | [The secret vault](33-secrets-vault.md) | keys and passwords encrypted and sealed to the Pi, with a recovery code |
 | 34 | [A shared tablet](34-shared-tablet.md) | one dashboard for everyone: a lock screen, and each person switches in with their PIN |
+| 35 | [Checking the wheels, and recording a drive](35-wiring-check-and-drive-recorder.md) | after rewiring: which pins, and one wheel at a time; and keeping pictures with the steering for a self-driving model |
 
 Two more guides live in the main project folder:
 - [TRAINING_HEY_BOB.md](../TRAINING_HEY_BOB.md): training a better "Hey Bob" wake word.

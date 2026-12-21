@@ -129,6 +129,16 @@ class ControlToggles extends StatelessWidget {
                 'camera': v ? 'on' : 'OFF',
               }, v ? '/camera on' : '/camera off'),
             ),
+          if (s.me?['owner'] == true && s.status.containsKey('recording'))
+            TogglePill(
+              key: const Key('toggle-record'),
+              label: 'Record drives',
+              icon: Icons.fiber_manual_record,
+              selected: s.recording,
+              onChanged: (v) => flip(context, {
+                'recording': v,
+              }, v ? '/record on' : '/record off'),
+            ),
           TogglePill(
             key: const Key('toggle-estop'),
             label: 'Emergency stop',

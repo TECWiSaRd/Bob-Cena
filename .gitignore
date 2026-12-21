@@ -15,6 +15,7 @@ faces.json
 people.json
 music_duck.json
 logs/
+recordings/
 captures/
 voices/
 wakeword_clips/

@@ -45,7 +45,8 @@ img{max-width:100%%;height:auto}p{margin:.5em}</style>
 # no /quit, /forget, /people clear, /calibrate (it drives the robot for a long time) and so on.
 RECHECK_S = 5.0      # a running video stream re-checks its token this often (Bob may have moved to another Wi-Fi)
 DASH_COMMANDS = {"estop", "clear", "pause", "hush", "resume", "step", "ask", "motion", "camera", "mute", "unmute",
-                 "follow", "find", "check", "radio", "listen", "range", "speed", "goal", "say", "sound", "talk", "trim", "music", "shutdown", "usage", "sleep"}
+                 "follow", "find", "check", "radio", "listen", "range", "speed", "goal", "say", "sound", "talk", "trim", "music", "shutdown", "usage", "sleep",
+                 "record"}
 
 DASH_PAGE = """<!doctype html><html lang=en><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -217,6 +218,7 @@ class StreamServer:
                 "model": c.cfg.brain.model.replace("claude-", ""), "effort": c.cfg.brain.effort,
                 "auto": bool(ctl.auto), "going": bool(c.home.goer and c.home.goer.active),
                 "operators": self._operators(c),
+                "recording": bool(getattr(c, "recorder", None) and c.recorder.active),
                 "sleep": c.sleep.asleep(), "version": self.version, "usage": self._usage(c),
                 "vitals": self._vitals_now(c), "events": self._events_now(c),
                 "rooms": c.home.destinations(), "room": (c.home.where()[0] if c.home.active() else None),

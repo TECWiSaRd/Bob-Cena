@@ -153,6 +153,17 @@ class CertTests(unittest.TestCase):
             self.assertIsNone(certs.ensure_cert(Path(d) / "certs", run=boom))
 
 
+@unittest.skipUnless(HAVE_OPENSSL, "openssl isn't installed")
+class TheCertificateKey(unittest.TestCase):
+    def test_the_key_names_its_curve_so_modern_tls_accepts_it(self):
+        # LibreSSL (macOS) wrote the curve out in full unless told not to; the app's TLS then refused every connection.
+        import subprocess
+        cert, _, _ = certs.ensure_cert(Path(tempfile.mkdtemp()), "testhost")
+        text = subprocess.run(["openssl", "x509", "-in", str(cert), "-noout", "-text"], capture_output=True, text=True).stdout
+        self.assertIn("ASN1 OID: prime256v1", text)                       # named...
+        self.assertNotIn("Field Type", text)                               # ...not written out in full
+
+
 class FakeController:
     def __init__(self):
         self.cfg = SimpleNamespace(radio=SimpleNamespace(name="Bob"))

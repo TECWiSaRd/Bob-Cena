@@ -46,12 +46,12 @@ from pathlib import Path
 log = logging.getLogger("bob.profiles")
 
 OWNER = "(owner)"
-ALWAYS = {"estop", "help", "me"}                         # nobody can be stopped from stopping Bob, or from asking what they may do
+ALWAYS = {"estop", "help", "me", "record"}                         # nobody can be stopped from stopping Bob, or from asking what they may do
 ALIASES = {"stop": "estop", "h": "help", "?": "help", "whoami": "me", "hush": "pause", "go": "resume", "auto": "resume",
            "tell": "ask", "colour": "color", "colors": "color", "colours": "color", "cam": "camera", "mic": "listen",
            "vault": "secrets", "bluetooth": "ble", "profiles": "profile", "cost": "usage",
            "faces": "face", "sensor": "range", "unmute": "mute", "exit": "quit", "nickname": "nick", "nicknames": "nick", "pins": "pin",
-           "home": "lights", "find": "follow",              # the command and the feature it belongs to
+           "home": "lights", "find": "follow", "wheels": "calibrate",              # the command and the feature it belongs to
            "fwd": "drive", "back": "drive", "left": "drive", "right": "drive", "move": "drive", "strafe": "drive"}
 # Claude's tools that a profile can take away while he is answering that person (tool -> the word in `deny`).
 TOOL_FEATURE = {"drive": "drive", "set_wheels": "drive", "follow_person": "follow", "find_person": "follow", "music": "music",
@@ -137,7 +137,7 @@ FEATURES = [
     ("usage", "See what Claude costs"),
     ("check", "Run the self-check"),
     ("trim", "Wheel trims"),
-    ("calibrate", "Calibration"),
+    ("calibrate", "Calibration and the wheel test"),
     ("face", "Face recognition"),
     ("shutdown", "Shut Bob down"),
 ]                                                        # (/set and /update are not here: only the owner can use them anyway)

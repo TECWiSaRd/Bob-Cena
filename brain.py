@@ -801,8 +801,11 @@ class Brain(threading.Thread):
         if turn:
             cap = self.c.calibration.get("cap", 1.0)
             now_cap = self.c.speed_cap() if getattr(self.c, "speed_cap", None) else cap
-            lines.append("Measured turn rates (spin_left / spin_right at command speed -> degrees per second; "
-                         "turn angle = rate x seconds): " + ", ".join(f"{k} -> {v:g}" for k, v in turn.items())
+            right, lag = self.c.calibration.get("turn_right"), self.c.calibration.get("lag", 0.0)
+            rates = lambda r: ", ".join(f"{k} -> {v:g}" for k, v in r.items())
+            sum_ = f"seconds = angle / rate {'+' if lag > 0 else '-'} {abs(lag):.2f}" if abs(lag) >= 0.01 else "turn angle = rate x seconds"
+            lines.append((f"Measured turn rates (at command speed -> degrees per second; {sum_}): spin_left {rates(turn)}; spin_right {rates(right)}"
+                          if right else f"Measured turn rates (spin_left / spin_right at command speed -> degrees per second; {sum_}): {rates(turn)}")
                          + ("" if abs(cap - now_cap) < 0.01 else f". Measured with the operator's speed cap at {cap:g}; it is now "
                             f"{now_cap:g}, so expect different turns"))
         lines.append("Recent actions (oldest first):")

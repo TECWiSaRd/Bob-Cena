@@ -365,6 +365,16 @@ class DanceConfig:
 
 
 @dataclass
+class RecordConfig:
+    enabled: bool = True         # allow /record: pictures together with the steering, for a self-driving model (manual 35). It still only runs when you start it
+    fps: float = 5.0             # pictures a second
+    default_minutes: float = 5.0    # how long a recording lasts when you don't say
+    max_minutes: float = 30.0    # the longest a single recording may last
+    max_mb: int = 2000           # all recordings together; he stops when they reach this
+    keep_free_mb: int = 1000     # and when the memory card has less than this left
+
+
+@dataclass
 class FacesConfig:
     enabled: bool = False        # recognise people who asked to be remembered (manual 26). Off until you turn it on
     match_threshold: float = 0.40   # how alike two faces must be to count as the same person (SFace's own default is 0.363)
@@ -402,6 +412,7 @@ class Config:
     faces: FacesConfig = field(default_factory=FacesConfig)
     colors: ColorsConfig = field(default_factory=ColorsConfig)
     dance: DanceConfig = field(default_factory=DanceConfig)
+    record: RecordConfig = field(default_factory=RecordConfig)
     ble: BleConfig = field(default_factory=BleConfig)
     brain: BrainConfig = field(default_factory=BrainConfig)
 

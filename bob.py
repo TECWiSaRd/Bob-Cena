@@ -39,6 +39,8 @@ from identity import Identity, IdentityError
 from faces import FaceBook, FaceService, SFaceBackend
 from colors import NAMES as COLOR_NAMES, ColorFinder, ColorFollower
 from dance import NAMES as DANCE_NAMES, Dancer
+from recorder import DriveRecorder
+from wheelcheck import WheelTest, describe_pins, pin_problems, wheel_list
 from blelink import BleCore, BleLink
 from vision import FaceDetector, Follower
 from access import AccessPolicy
@@ -95,11 +97,13 @@ Commands (text without a leading / is said to Bob; /ask TEXT makes him answer no
   /listen on|off        microphone (also: mode ptt|hands-free, threshold X, wake off|oww|text; /listen alone shows the level)
   /radio                Bluetooth link to the other robot: status. Also: log [n], say <text>, on|off, ai on|off
   /music                Bluetooth/AirPlay speaker: status. Also: play|pause|next|prev, vol N|up|down, pair [secs], devices, forget MAC, ai on|off
-  /calibrate turn|straight|show  Bob measures his own turn rates / drift with the camera (add 'go' to run)
+  /calibrate auto       Bob measures himself with the camera: lowest power, drift, turns (add 'go' to run; or just power|straight|turn; show, undo)
   /me                   what your profile lets you do (/profile: owner only, everyone's; /profile reload after editing profiles.toml)
   /secrets              owner only: where the secrets are kept (the encrypted vault, or .env) and their names; never the values
   /ble                  Bluetooth control from the Bob app (manual 31): is it running, who has been talking to him
   /dance [name] [secs]  a little dance that keeps him roughly in one spot: party, wiggle, spin or steps (/dance off stops it)
+  /wheels               the pins he expects, and whether two things share one; /wheels test turns each wheel on its own (manual 35)
+  /record on [minutes]  keep pictures together with the steering, for a self-driving model (owner; anyone can /record off). manual 35
   /color follow COLOR   drive toward that colour until stopped (/color follow off, /stop, /estop); /color alone just looks
   /follow [seconds]     follow the nearest face (default 30 s); /follow off stops it
   /find [seconds]       turn slowly on the spot until a face is seen, then say so (/find off stops)
@@ -163,6 +167,9 @@ def load_tuning(drive_cfg, home_cfg=None, extra: dict | None = None) -> dict:
         raw = data.get("calibration")
         if isinstance(raw, dict) and isinstance(raw.get("turn"), dict):
             calib = {"turn": {str(k): float(v) for k, v in raw["turn"].items()}, "cap": float(raw.get("cap", 1.0))}
+            if isinstance(raw.get("turn_right"), dict):                      # (older files have only one direction and no delay)
+                calib["turn_right"] = {str(k): float(v) for k, v in raw["turn_right"].items()}
+                calib["lag"] = max(-0.1, min(0.3, float(raw.get("lag", 0.0))))
         for key, value in values.items():
             setattr(drive_cfg, key, value)
         tag_min = data.get("tag_min_px")
@@ -195,6 +202,7 @@ class Controller:
         self.tuning_extra: dict = {}                    # other saved tuning (the tag size limit)
         self.calibration = load_tuning(cfg.drive, cfg.home, self.tuning_extra)
         self.calibrating = None   # the Calibrator while a calibration run is in progress
+        self._calib_undo: tuple | None = None        # (drive settings, calibration) from before the last one, for /calibrate undo
         self.quit = threading.Event()
         self._check_lock = threading.Lock()
         self.identity = Identity(getpass.getuser())          # the account Bob runs as is the owner
@@ -261,6 +269,15 @@ class Controller:
                 core = BleCore(cfg.ble, self, self.stream.devices, run_command=self.stream.run_command, label_of=self.stream.person_label)
                 self.ble = BleLink(core, cfg.robot_name())
         self.dancer = Dancer(cfg.dance, self.drive, sound=lambda n: self.background(self.audio.play, n)) if cfg.dance.enabled else None
+        self.wheel_test = WheelTest(cfg, self.drive, say=lambda text: self.background(self.audio.say, text))
+        self._last_manual = float("-inf")
+        self.recorder = None
+        if cfg.record.enabled:
+            self.recorder = DriveRecorder(cfg.record, BASE / "recordings", self.drive,
+                                          picture=lambda: self.stream.hub.get() if self.stream else self.camera.capture_jpeg(),
+                                          camera_on=lambda: self.camera.enabled, steering=self._steering,
+                                          distance=lambda: self.ranger.distance_cm if self.ranger.enabled else None,
+                                          on_end=lambda result: self.timeline.record("recording", result=result))
         if cfg.colors.enabled:
             try:
                 self.colors = ColorFinder(cfg.colors, cfg.camera.fov_deg)
@@ -557,11 +574,89 @@ class Controller:
         return c.motion_enabled and not c.auto and not self._drive_mode
 
     def stop_color_follow(self, why: str) -> None:
-        """Stop every routine that steers him by itself (following a colour, dancing). Called by every override."""
+        """Stop every routine that steers him by itself (following a colour, dancing, the wheel test). Called by every override."""
+        self.wheel_test.stop(why)
         if self.color_follower is not None:
             self.color_follower.stop(why)
         if self.dancer is not None:
             self.dancer.stop(why)
+
+    def _steering(self) -> str:
+        """Who is moving the wheels right now, for the drive recorder."""
+        if time.monotonic() - self._last_manual < 1.0:
+            return "hand"
+        for name, thing in (("calibrate", self.calibrating), ("test", self.wheel_test.active), ("dance", self.dancer is not None and self.dancer.active),
+                            ("color", self.color_follower is not None and self.color_follower.active), ("follow", self.follower.active),
+                            ("goto", self.home.goer is not None and self.home.goer.active)):
+            if thing:
+                return name
+        return "claude" if self.controls.auto or self.controls.busy else "other"
+
+    def wheels_command(self, words: list[str]) -> str:
+        """/wheels: the pins he expects. /wheels test go: turn each wheel on its own, to check the wiring (manual 35). Moves him, so not for Claude."""
+        t = self.wheel_test
+        if not words:
+            return describe_pins(self.cfg) + "\n  /wheels test checks each wheel (he should be propped up, wheels off the ground)"
+        if words[0] in ("off", "stop"):
+            if not t.active:
+                return t.result or "no wheel test is running"
+            t.stop()
+            return "stopping"
+        if words[0] != "test" or words[1:] not in ([], ["go"]):
+            return "usage: /wheels | /wheels test [go] | /wheels off"
+        if words[1:] != ["go"]:
+            order = "".join(f"\n  {i}. {label}" for i, (_, label) in enumerate(wheel_list(self.cfg), 1)) if not pin_problems(self.cfg) else ""
+            return (f"PROP BOB UP so no wheel touches the ground. He turns one at a time, about a second forward, then backward:{order}\n"
+                    "Type /wheels test go to start. Space, /stop or /wheels off ends it.")
+        if not self.controls.motion_enabled:
+            return "movement is disabled (/motion on)"
+        if self.follower.active or self.calibrating or (self.dancer is not None and self.dancer.active) \
+                or (self.color_follower is not None and self.color_follower.active):
+            return "he is busy moving: /stop first, then /clear"
+        was_thinking = self.controls.auto
+        self.controls.auto = False
+        self.controls.stop_gen += 1
+        err = t.start(self._color_follow_ok)
+        if err is not None:
+            self.controls.auto = was_thinking
+            return f"can't test the wheels: {err}"
+        return ("testing the wheels: watch which one turns" + (" (SIMULATED: the motors aren't connected to this program, so nothing will turn)" if self.drive.sim else "")
+                + ("; the AI is paused (/resume lets him think again)" if was_thinking else ""))
+
+    def record_command(self, words: list[str], owner: bool, by: str | None) -> str:
+        """/record: pictures together with the steering (manual 35). Only the owner starts or deletes; anyone may see that it runs, and stop it."""
+        r = self.recorder
+        if r is None:
+            return "recording drives is off ([record] enabled in config.toml)"
+        word = words[0] if words else ""
+        if word in ("off", "stop"):
+            if not r.active:
+                return r.result or "not recording"
+            r.stop(f"stopped by {by or 'the console'}")
+            return "recording stopped"
+        if not word:
+            return r.describe() if owner else ("RECORDING now. /record off stops it" if r.active else "not recording")
+        if not owner:
+            return "only the owner can start or delete recordings (anyone can stop one: /record off)"
+        if word == "delete" and len(words) > 1:
+            if words[1] == "all" and words[2:] != ["confirm"]:
+                return f"this deletes all {len(r.names())} recordings for good: /record delete all confirm"
+            return r.delete(words[1])
+        if word != "on" or len(words) > 2:
+            return "usage: /record | on [MINUTES] | off | delete NAME | delete all"
+        try:
+            minutes = float(words[1]) if len(words) > 1 else None
+            if minutes is not None and not 0 < minutes <= self.cfg.record.max_minutes:
+                raise ValueError
+        except ValueError:
+            return f"say how many minutes, up to {self.cfg.record.max_minutes:g}"
+        err = r.start(minutes)
+        if err is not None:
+            return f"can't record: {err}"
+        self.background(self.audio.say, "I'm recording my drive now.")
+        self.timeline.record("recording", started=r.name, by=by)
+        return (f"recording for up to {minutes or self.cfg.record.default_minutes:g} min, whenever he moves: pictures and steering, kept on the Pi. "
+                "Anyone in view is in the pictures, so tell them. /record off stops it")
 
     def dance_command(self, words: list[str]) -> str:
         """/dance [party|wiggle|spin|steps] [seconds]: a little dance that keeps him roughly in one spot. /dance off stops it."""
@@ -877,36 +972,63 @@ class Controller:
     def calibrate_command(self, words: list[str]) -> str:
         what = words[0] if words else "show"
         if what == "show":
-            turn = self.calibration.get("turn")
+            turn, right = self.calibration.get("turn"), self.calibration.get("turn_right")
             d = self.cfg.drive
-            return (("measured turn rates (deg/s at command speed, speed cap %.2f): " % self.calibration.get("cap", 1.0)
-                     + ", ".join(f"{k}: {v:g}" for k, v in turn.items())) if turn else "no turn calibration yet (/calibrate turn)") + \
-                f"\ntrims: left {d.left_trim:+.3f}, right {d.right_trim:+.3f}; backing up: left {d.back_left_trim:+.3f}, right {d.back_right_trim:+.3f}"
+            rates = lambda r: ", ".join(f"{k}: {v:g}" for k, v in r.items())
+            return ((f"measured turn rates (deg/s at command speed, speed cap {self.calibration.get('cap', 1.0):.2f}): {rates(turn)}"
+                     + (f"; to the right {rates(right)}" if right else "")
+                     + (f"; {self.calibration['lag']:.2f}s to get going" if self.calibration.get("lag") else ""))
+                    if turn else "no turn calibration yet (/calibrate turn)") + \
+                f"\ntrims: left {d.left_trim:+.3f}, right {d.right_trim:+.3f}; backing up: left {d.back_left_trim:+.3f}, right {d.back_right_trim:+.3f}" + \
+                f"\nlowest motor power {d.dc_min_duty:.2f}"
+        if what == "undo":
+            if self.calibrating:
+                return "a calibration is running (/calibrate cancel)"
+            if self._calib_undo is None:
+                return "nothing to undo since Bob started"
+            values, calib = self._calib_undo
+            self._calib_undo = None
+            for key, value in values.items():
+                setattr(self.cfg.drive, key, value)
+            self.calibration = self.controls.calibration = calib
+            save_tuning(self.cfg.drive, self.calibration, self.tuning_extra)
+            return "put back the trims, motor power and turn rates from before the last calibration"
         if what == "cancel":
             if self.calibrating:
                 self.calibrating.cancel = True
                 return "cancelling..."
             return "no calibration is running"
-        if what not in ("turn", "straight"):
-            return "usage: /calibrate turn | straight | show | cancel   (add 'go' to start)"
+        if what not in ("auto", "turn", "straight", "power"):
+            return "usage: /calibrate auto | power | straight | turn | show | undo | cancel   (add 'go' to start)"
         if self.calibrating:
             return "a calibration is already running (/calibrate cancel)"
         if self.drive.estop.is_set():
             return "E-stop active - /clear first"
-        if self.controls.auto or self.follower.active:
+        if self.controls.auto or self.follower.active or self.wheel_test.active:
             return "pause Bob first (/pause): calibration needs the wheels to itself"
         if not self.camera.enabled or self.camera.grab_bgr() is None:
             return "calibration needs the camera (is it on?)"
         d = self.cfg.drive
-        plan = ("Bob will spin left and right in short bursts (about 6 spins, each followed by a spin back), "
+        if what == "power" and d.type != "dc":
+            return "finding the lowest motor power is for DC motors only"
+        plan = ("Bob will do the whole set, about 4 minutes: find the lowest motor power, fix his drift forward and backward (checking that it really got "
+                "better), then measure his turns. He needs a metre of clear floor ahead AND behind, room to turn, and a room with some detail in view (not a "
+                "blank wall). Nobody should walk past. /calibrate undo puts the old values back."
+                if what == "auto" else
+                "Bob will try each side's wheels with more and more power until they just turn him. He moves only a few degrees each way, and needs a room "
+                "with some detail in view (not a blank wall). Do this before the other calibrations."
+                if what == "power" else
+                "Bob will spin left and right in short bursts (5 pairs at each of 3 speeds), "
                 "so he needs clear floor around him and a room with some detail in view (not a blank wall)."
                 if what == "turn" else
-                "Bob will drive forward and back, twice, to fix drift going forward, and then BACKWARD and forward twice, to fix drift going backward "
-                "(about half a metre each way at the normal 1.2 s; /calibrate straight go 0.6 makes each run shorter; add 'forward' or 'back' to do only "
+                "Bob will drive forward and back to fix drift going forward, and then BACKWARD and forward to fix drift going backward "
+                "(about half a metre each way at the normal 1.2 s, 6 to 10 times, then again with the new trim to check it; /calibrate straight go 0.6 makes each run shorter; add 'forward' or 'back' to do only "
                 "that part). He needs a metre of clear floor ahead AND behind him (his distance sensor can't see behind), and a room with some detail in view "
                 "(not a blank wall).")
         if words[1:2] != ["go"]:
             return f"{plan}\nIt runs at the current speed cap ({self.drive.speed_cap:.2f}). Type '/calibrate {what} go' to start, or press Space to stop."
+        if what != "straight" and words[2:]:
+            return f"usage: /calibrate {what} go"
         run_seconds, reverse, forward = None, True, True
         if what == "straight":
             for word in words[2:]:
@@ -930,31 +1052,35 @@ class Controller:
             cal = Calibrator(self.camera, self.drive, self.ranger, self.cfg.camera.fov_deg, say=lambda m: log.info("%s", m),
                              save_failed=BASE / "captures")
             self.calibrating = cal
+            before = ({k: getattr(d, k) for k in TUNABLE}, dict(self.calibration))
             try:
-                if what == "turn":
-                    rates = cal.turn()
-                    self.calibration = {"turn": rates, "cap": round(self.drive.speed_cap, 3)}
+                if what in ("auto", "power") and d.type == "dc":
+                    res = cal.power()
+                    self._calib_undo, d.dc_min_duty = before, res["min_duty"]
+                    save_tuning(d, self.calibration, self.tuning_extra)
+                    log.info("CALIB done: the left side turns from %.0f%% power and the right from %.0f%%; lowest motor power now %.2f - saved",
+                             res["left"] * 100, res["right"] * 100, d.dc_min_duty)
+                if what in ("auto", "straight"):
+                    try:
+                        res = cal.straight(**({"seconds": run_seconds} if run_seconds else {}), reverse=reverse, forward=forward, repeats=2, verify=True)
+                        self._calib_undo = before
+                        self._save_straight(res, forward)
+                    except RuntimeError as e:
+                        if what != "auto" or cal.cancel or self.drive.estop.is_set():
+                            raise
+                        log.warning("CALIB: couldn't fix the drift (%s); going on with the turns", e)
+                if what in ("auto", "turn"):
+                    res = cal.turn()
+                    self._calib_undo = before
+                    self.calibration = {**res, "cap": round(self.drive.speed_cap, 3)}
                     self.controls.calibration = self.calibration
                     save_tuning(d, self.calibration, self.tuning_extra)
-                    log.info("CALIB done: turn rates (deg/s at command speed): %s - saved, and Bob has been told",
-                             ", ".join(f"{k}: {v:g}" for k, v in rates.items()))
-                else:
-                    res = cal.straight(**({"seconds": run_seconds} if run_seconds else {}), reverse=reverse, forward=forward)
-                    if forward:                                      # a part that wasn't run leaves its saved trims exactly as they were
-                        d.right_trim, d.left_trim = res["right_trim"], res["left_trim"]
-                    if "back_right_trim" in res:
-                        d.back_right_trim, d.back_left_trim = res["back_right_trim"], res["back_left_trim"]
-                    save_tuning(d, self.calibration, self.tuning_extra)
-                    if forward:
-                        log.info("CALIB done: drift %+.1f deg/s before; trims now left %+.3f, right %+.3f - saved. "
-                                 "Run /fwd 3 to check it, or /calibrate straight go again to refine",
-                                 res["drift_before"], d.left_trim, d.right_trim)
-                    if "back_drift_before" in res:
-                        log.info("CALIB done: backing up drifted %+.1f deg/s; back trims now left %+.3f, right %+.3f - saved. "
-                                 "Run /back 3 to check it", res["back_drift_before"], d.back_left_trim, d.back_right_trim)
-                    elif "back_error" in res:
-                        log.warning("CALIB: the forward trim is saved, but backing up couldn't be measured (%s); set it by hand with "
-                                    "/trim back left|right X", res["back_error"])
+                    rates = lambda r: ", ".join(f"{k}: {v:g}" for k, v in r.items())
+                    log.info("CALIB done: turn rates (deg/s at command speed): left %s; right %s; %.2fs to get going - saved, and Bob has been told",
+                             rates(res["turn"]), rates(res["turn_right"]), res["lag"])
+                if what == "auto":
+                    log.info("CALIB all done. /calibrate show lists it, /fwd 3 shows how straight he goes, /calibrate undo puts the old values back")
+                    self.background(self.audio.say, "All calibrated.")
             except Exception as e:
                 log.error("CALIB failed: %s", e)
             finally:
@@ -963,6 +1089,29 @@ class Controller:
 
         threading.Thread(target=run, name="calibrate", daemon=True).start()
         return f"calibrating ({what}); watch the log. Space = emergency stop."
+
+    def _save_straight(self, res: dict, forward: bool) -> None:
+        """Use and save what Calibrator.straight() found, and say in the log what changed."""
+        d = self.cfg.drive
+        if forward:                                      # a part that wasn't run leaves its saved trims exactly as they were
+            d.right_trim, d.left_trim = res["right_trim"], res["left_trim"]
+        if "back_right_trim" in res:
+            d.back_right_trim, d.back_left_trim = res["back_right_trim"], res["back_left_trim"]
+        save_tuning(d, self.calibration, self.tuning_extra)
+        for part, pre, left, right, check in (("going forward", "", d.left_trim, d.right_trim, "/fwd 3"),
+                                              ("backing up", "back_", d.back_left_trim, d.back_right_trim, "/back 3")):
+            if f"{pre}drift_before" not in res:
+                continue
+            after = res.get(f"{pre}drift_after")
+            if res.get(f"{pre}kept"):
+                log.info("CALIB done: %s he drifts %+.1f deg/s, and no other trim did better: kept left %+.3f, right %+.3f", part,
+                         res[f"{pre}drift_before"], left, right)
+            else:
+                log.info("CALIB done: %s he drifted %+.1f deg/s%s; trims now left %+.3f, right %+.3f - saved. Try %s", part, res[f"{pre}drift_before"],
+                         f", now {after:+.1f}" if after is not None else "", left, right, check)
+        if "back_error" in res:
+            log.warning("CALIB: %sbacking up couldn't be measured (%s); set it by hand with /trim back left|right X",
+                        "the forward trim is saved, but " if forward else "", res["back_error"])
 
     FOLLOW_PHRASES = {"follow me", "come with me", "come here", "come to me", "follow"}
     STOP_PHRASES = {"stop", "halt", "freeze", "stay", "stay there", "stop following", "stop it"}
@@ -998,6 +1147,9 @@ class Controller:
         self._staging_halt.set()
         self.follower.stop("shutting down")
         self.stop_color_follow("shutting down")
+        if self.recorder is not None:
+            self.recorder.stop("Bob was shutting down")
+            self.recorder.wait(2)
         if self.ble:
             self.ble.stop()
         if self.music:
@@ -1096,6 +1248,7 @@ class Controller:
             + (f"radio {self.radio.state} | " if self.radio else "")
             + ("FOLLOWING | " if self.follower.active else "")
             + (f"FOLLOWING {self.color_follower.color.upper()} | " if self.color_follower is not None and self.color_follower.active else "")
+            + ("RECORDING | " if self.recorder is not None and self.recorder.active else "")
             + ("DANCING | " if self.dancer is not None and self.dancer.active else "")
             + ("CALIBRATING | " if self.calibrating else "")
             + ("MUSIC | " if self.music and self.music.playing else "")
@@ -1121,7 +1274,9 @@ class Controller:
             self.dancer.stop("someone took over the driving")
         if strafe and not self.drive.mecanum:
             return 'this robot can\'t move sideways: set drive_style = "mecanum" for four mecanum wheels (manual 29)'
-        now = time.monotonic()
+        if self.wheel_test.active:
+            self.wheel_test.stop("someone took over the driving")
+        now = self._last_manual = time.monotonic()
         if now - self._last_manual_event > 2.0:   # a held key sends many moves a second: note the start of each burst
             self._last_manual_event = now
             self.timeline.record("manual_move", left=round(left, 2), right=round(right, 2), seconds=round(seconds, 2),
@@ -1219,6 +1374,10 @@ class Controller:
                 return self.color_command(arg)
             case "dance":
                 return self.dance_command(arg.lower().split())
+            case "wheels":
+                return self.wheels_command(arg.lower().split())
+            case "record":
+                return self.record_command(arg.lower().split(), profile.owner, by)
             case "me" | "whoami":
                 name = "the owner" if profile.owner else profile.name
                 return f"you are {name}: {profile.summary()}"

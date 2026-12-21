@@ -249,6 +249,14 @@ default_seconds = 30.0
 max_seconds = 300.0
 sounds = true              # beeps and chirps along with the moves
 
+[record]
+enabled = true             # allow /record: pictures together with the steering, for a self-driving model (manual 35). It only runs when you start it
+fps = 5.0                  # pictures a second
+default_minutes = 5.0      # how long a recording lasts when you don't say
+max_minutes = 30.0         # the longest a single recording may last
+max_mb = 2000              # all recordings together; he stops when they reach this
+keep_free_mb = 1000        # and when the memory card has less than this left
+
 [faces]
 enabled = false            # recognise people who asked to be remembered: /face remember NAME (manual 26). Numbers only, no photos
 match_threshold = 0.40

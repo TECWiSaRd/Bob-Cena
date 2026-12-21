@@ -282,6 +282,7 @@ class Tb6612:
         self._stby = self._rear_stby = self.left = self.right = None
         self.wheels = None          # mecanum only: (front left, front right, rear left, rear right), each on its own
         self._motors: list = []
+        self.channels: dict[str, tuple] = {}      # name -> (its motor, "left" or "right"): for turning one wheel on its own (/wheels test)
         try:
             rear_l = rear_pins(cfg, "left") if cfg.dc_wheels == 4 else None
             rear_r = rear_pins(cfg, "right") if cfg.dc_wheels == 4 else None
@@ -304,6 +305,7 @@ class Tb6612:
             def motor(name: str, side: str):
                 m = DcMotor(*pins[name], cfg, f"{side}_trim", invert=flip.get(name, False))
                 self._motors.append(m)
+                self.channels[name] = (m, side)
                 return m
 
             if mecanum:
@@ -364,6 +366,7 @@ class Drive:
         self.moved_s = 0.0          # total seconds the wheels have run since Bob started (room tags use it to tell how far he has gone)
         self._move_t0 = 0.0
         self._forward = False
+        self.command = (0.0, 0.0, 0.0)  # what the running move asked for: left, right, strafe (the drive recorder keeps it)
         self.speed_cap = cfg.max_speed
         self.estop = threading.Event()
         self.on_estop = None  # callback set by the controller
@@ -507,6 +510,7 @@ class Drive:
                 self._halt_locked()  # nothing to run: never energize without a deadline to stop at
                 return True
             self._apply(left, right, strafe)
+            self.command = (clamp(left, -1, 1), clamp(right, -1, 1), clamp(strafe, -1, 1))
             now = time.monotonic()
             if self._moving:
                 self.moved_s += now - self._move_t0     # a new move replaced one still running
@@ -514,6 +518,35 @@ class Drive:
             self._deadline = now + seconds
             self._moving = True
             self._forward = forward
+        return True
+
+    def start_one(self, name: str, value: float, seconds: float) -> bool:
+        """Turn ONE motor on its own, for checking the wiring (wheelcheck.py): a channel name from Tb6612.CHANNELS, or "left"/"right" for servos.
+        The same limits as any move: speed cap, emergency stop, the longest move, and the distance sensor when going forward."""
+        if self.estop.is_set() or self._closed:
+            return False
+        seconds = clamp(seconds, 0.0, self.cfg.max_move_seconds)
+        with self._lock:
+            self.stop_reason = ""
+            self._halt_locked()
+            if value > 0 and (cm := self._obstacle()) is not None:
+                self.stop_reason = f"obstacle {cm:.0f} cm ahead - refused to drive forward"
+                return False
+            if seconds <= 0 or value == 0 or self._released:
+                return False
+            if not self.sim:
+                motors = self._board.channels if self._board else {"left": (self._left, "left"), "right": (self._right, "right")}
+                if name not in motors:
+                    self.stop_reason = f"there is no motor called {name}"
+                    return False
+                motor, side = motors[name]
+                v = clamp(value, -1, 1) * self.speed_cap
+                if self._board:
+                    motor.back = v < 0
+                motor.value = -v if getattr(self.cfg, f"{side}_invert") else v
+            now = time.monotonic()
+            self._move_t0, self._deadline = now, now + seconds
+            self._moving, self._forward, self.command = True, value > 0, (0.0, 0.0, 0.0)
         return True
 
     def move(self, left: float, right: float, seconds: float, strafe: float = 0.0) -> float:
@@ -594,7 +627,7 @@ class _CsiSource:
         from libcamera import Transform
         from picamera2 import Picamera2
 
-        self._cam = Picamera2()  # raises if no camera is attached
+        self._cam = Picamera2(self._ribbon_camera(Picamera2.global_camera_info()))
         flip = cfg.rotate_180
         self._cam.configure(self._cam.create_video_configuration(
             main={"size": (cfg.width, cfg.height), "format": "RGB888"},  # RGB888 is B,G,R in memory: what OpenCV expects
@@ -603,6 +636,15 @@ class _CsiSource:
         self._cam.options["quality"] = cfg.jpeg_quality
         self.start()
         time.sleep(1.0)  # let auto-exposure settle
+
+    @staticmethod
+    def _ribbon_camera(cameras: list[dict]) -> int:
+        """The number of the first camera on a ribbon cable. libcamera lists USB webcams as well, but they can't give the picture format asked
+        for here: those are for _UsbSource."""
+        for i, cam in enumerate(cameras):
+            if "/usb@" not in str(cam.get("Id", "")):
+                return int(cam.get("Num", i))
+        raise RuntimeError("no camera on the ribbon cable" + (" (only a USB one)" if cameras else ""))
 
     def start(self):
         self._cam.start()

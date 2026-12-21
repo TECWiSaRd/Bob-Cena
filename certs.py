@@ -42,7 +42,8 @@ def ensure_cert(folder: Path, hostname: str | None = None, run=subprocess.run) -
         names = f"DNS:{host}.local,DNS:{host},DNS:localhost,IP:127.0.0.1"
         with tempfile.TemporaryDirectory(dir=folder) as tmp:
             tmp_cert, tmp_key = Path(tmp) / "c.pem", Path(tmp) / "k.pem"
-            done = run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+            # named_curve: macOS ships LibreSSL, which otherwise writes the curve out in full, and modern TLS (the app's) refuses such a key
+            done = run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-pkeyopt", "ec_param_enc:named_curve", "-nodes",
                         "-days", str(VALID_DAYS), "-subj", f"/CN={host}", "-addext", f"subjectAltName={names}",
                         "-keyout", str(tmp_key), "-out", str(tmp_cert)], capture_output=True, text=True, timeout=60)
             if done.returncode != 0:

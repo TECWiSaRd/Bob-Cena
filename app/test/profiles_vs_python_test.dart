@@ -11,6 +11,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'against_python_test.dart' show PyServer;
 
 const words = [
+  'wheels',
+  'calibrate',
+  'record',
   'face',
   'faces',
   'range',
@@ -118,7 +121,7 @@ void main() {
 deny = ["shutdown", "set"]
 
 [person.kaiphone]
-deny = ["music", "drive", "sleep", "pause", "face", "lights", "follow", "mute"]
+deny = ["music", "drive", "sleep", "pause", "face", "lights", "follow", "mute", "calibrate", "record"]
 chat = false
 ''');
     },

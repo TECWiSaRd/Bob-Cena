@@ -7,6 +7,7 @@ import 'estop_button.dart';
 import 'home_page.dart';
 import 'lock_screen.dart';
 import 'tabs.dart';
+import 'theme.dart';
 
 const _items = [
   NavItem('drive', 'Drive', Icons.sports_esports),
@@ -84,6 +85,28 @@ class _HomeScreenState extends State<HomeScreen> {
             leading: const Icon(Icons.lock),
             actions: [
               TextButton(onPressed: s.forget, child: const Text('Pair again')),
+            ],
+          ),
+        if (s.recording)
+          MaterialBanner(
+            key: const Key('recording-banner'),
+            backgroundColor: scheme.surface,
+            leading: const Icon(
+              Icons.fiber_manual_record,
+              color: BobColors.red,
+            ),
+            content: const Text(
+              'Recording: Bob is saving what his camera sees while he drives.',
+            ),
+            actions: [
+              if (s.locked)
+                const SizedBox.shrink()
+              else
+                TextButton(
+                  onPressed: () =>
+                      flip(context, {'recording': false}, '/record off'),
+                  child: const Text('Stop'),
+                ),
             ],
           ),
         if (s.estop)
