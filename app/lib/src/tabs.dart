@@ -10,6 +10,7 @@ import 'lock_screen.dart';
 import 'manage_screen.dart';
 import 'app_update.dart';
 import 'ble_panel.dart';
+import 'self_drive_card.dart';
 import 'widgets.dart';
 
 const _bottomRoom = 210.0; // keeps content clear of the emergency stop button
@@ -330,6 +331,8 @@ class _DriveTabState extends State<DriveTab> {
           ),
           const SizedBox(height: 12),
           const ControlToggles(),
+          const SizedBox(height: 12),
+          const SelfDriveCard(),
         ],
       ),
     );

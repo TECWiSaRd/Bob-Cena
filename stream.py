@@ -46,7 +46,7 @@ img{max-width:100%%;height:auto}p{margin:.5em}</style>
 RECHECK_S = 5.0      # a running video stream re-checks its token this often (Bob may have moved to another Wi-Fi)
 DASH_COMMANDS = {"estop", "clear", "pause", "hush", "resume", "step", "ask", "motion", "camera", "mute", "unmute",
                  "follow", "find", "check", "radio", "listen", "range", "speed", "goal", "say", "sound", "talk", "trim", "music", "shutdown", "usage", "sleep",
-                 "record"}
+                 "record", "selfdrive"}
 
 DASH_PAGE = """<!doctype html><html lang=en><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -219,6 +219,7 @@ class StreamServer:
                 "auto": bool(ctl.auto), "going": bool(c.home.goer and c.home.goer.active),
                 "operators": self._operators(c),
                 "recording": bool(getattr(c, "recorder", None) and c.recorder.active),
+                "selfdrive": c.selfdrive.status() if getattr(c, "selfdrive", None) else None,
                 "sleep": c.sleep.asleep(), "version": self.version, "usage": self._usage(c),
                 "vitals": self._vitals_now(c), "events": self._events_now(c),
                 "rooms": c.home.destinations(), "room": (c.home.where()[0] if c.home.active() else None),
@@ -439,11 +440,13 @@ class StreamServer:
                     return self._stream()
                 self._send(404, b"not found", "text/plain")
 
-            def _send(self, code, body, ctype):
+            def _send(self, code, body, ctype, headers=()):
                 self.send_response(code)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
+                for name, value in headers:
+                    self.send_header(name, value)
                 self.end_headers()
                 self.wfile.write(body)
 

@@ -67,7 +67,7 @@ class AppState extends ChangeNotifier {
   Map<String, dynamic>? me;
   int _pollsSinceMe = 0;
 
-  static const _always = {'estop', 'help', 'me', 'record'};
+  static const _always = {'estop', 'help', 'me', 'record', 'selfdrive'};
   // The same alternative names as Bob's profiles.py (ALIASES): profiles_vs_python_test.dart checks they agree.
   static const _aliases = {
     'stop': 'estop',
@@ -969,6 +969,12 @@ class AppState extends ChangeNotifier {
 
   /// Bob is keeping pictures with the steering (/record): everyone is told, and anyone may stop it.
   bool get recording => status['recording'] == true;
+
+  /// Self-driving suggestions (/selfdrive), or null when this Bob doesn't have them switched on in his settings.
+  Map<String, dynamic>? get selfDrive => switch (status['selfdrive']) {
+    final Map<dynamic, dynamic> m => m.cast<String, dynamic>(),
+    _ => null,
+  };
   bool get sleeping => status['sleep'] == true;
   bool get soundOn => status['muted'] != true;
   bool get cameraOn =>

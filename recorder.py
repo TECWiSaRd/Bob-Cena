@@ -7,7 +7,8 @@ tool for it. Nothing leaves the Pi unless the owner copies it.
 A recording is a folder in recordings/, named after when it started:
     info.json       what was recorded, with which settings, and why it ended
     frames.jsonl    one line per picture: {"t": seconds since the start, "file": "000001.jpg", "left", "right", "strafe": what the wheels were told
-                    (-1 to 1, before the speed cap), "cap": the speed cap, "by": "hand", "claude", "follow", "dance"..., "dist": cm or null}
+                    (-1 to 1, before the speed cap), "cap": the speed cap, "by": "hand", "claude", "follow", "dance"..., "dist": cm or null,
+                    and "suggested": {"model", "left", "right"} while a driving computer suggests (selfdrive.py)}
     000001.jpg ...
 Pictures are kept only while he moves (and for a moment after), because standing still teaches nothing and fills the card.
 """
@@ -41,10 +42,11 @@ def folder_size(path: Path) -> int:
 
 
 class DriveRecorder:
-    def __init__(self, cfg, folder: Path, drive, picture, camera_on=lambda: True, steering=lambda: "", distance=lambda: None, on_end=None,
+    def __init__(self, cfg, folder: Path, drive, picture, camera_on=lambda: True, steering=lambda: "", distance=lambda: None, on_end=None, suggestion=lambda: None,
                  clock=time.monotonic, sleep=time.sleep, free=lambda p: shutil.disk_usage(p).free):
         self.cfg, self.folder, self.drive = cfg, Path(folder), drive
         self._picture, self._camera_on, self._steering, self._distance = picture, camera_on, steering, distance
+        self._suggestion = suggestion             # what a self-driving model would have done (selfdrive.py), kept next to what was done
         self.on_end = on_end                      # called with the result when a recording ends
         self._clock, self._sleep, self._free = clock, sleep, free
         self.active, self.name, self.frames, self.result = False, "", 0, ""
@@ -166,6 +168,8 @@ class DriveRecorder:
                         left, right, strafe = self.drive.command if moving else (0.0, 0.0, 0.0)     # read with the picture, not after it
                         row = {"t": round(now - t0, 3), "left": round(left, 3), "right": round(right, 3), "strafe": round(strafe, 3),
                                "cap": round(self.drive.speed_cap, 3), "by": self._steering() if moving else "", "dist": self._distance()}
+                        if (s := self._suggestion()) is not None:
+                            row["suggested"] = {k: s[k] for k in ("model", "left", "right")}
                         jpeg = self._picture()
                         if jpeg is not None and jpeg is not last_picture:
                             last_picture = jpeg

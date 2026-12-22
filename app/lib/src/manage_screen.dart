@@ -921,7 +921,9 @@ class _DevicesTabState extends State<DevicesTab> {
       final seen = d['minutes_ago'] == null
           ? 'never used'
           : 'used ${d['minutes_ago']} min ago';
-      final whose = d['shared'] == true
+      final whose = d['driver'] == true
+          ? 'driving computer: can only look and suggest'
+          : d['shared'] == true
           ? 'shared tablet'
           : d['person'] == null
           ? 'nobody yet'
@@ -940,7 +942,11 @@ class _DevicesTabState extends State<DevicesTab> {
             key: Key('device-${d['name']}'),
             contentPadding: EdgeInsets.zero,
             leading: Icon(
-              d['shared'] == true ? Icons.tablet_mac : Icons.smartphone,
+              d['driver'] == true
+                  ? Icons.computer
+                  : d['shared'] == true
+                  ? Icons.tablet_mac
+                  : Icons.smartphone,
             ),
             title: Text('${d['name']}'),
             subtitle: Text(line(d)),
@@ -964,14 +970,15 @@ class _DevicesTabState extends State<DevicesTab> {
                 }
               },
               itemBuilder: (_) => [
-                PopupMenuItem(
-                  value: 'share',
-                  child: Text(
-                    d['shared'] == true
-                        ? 'Make it a personal device'
-                        : 'Make it a shared tablet',
+                if (d['driver'] != true)
+                  PopupMenuItem(
+                    value: 'share',
+                    child: Text(
+                      d['shared'] == true
+                          ? 'Make it a personal device'
+                          : 'Make it a shared tablet',
+                    ),
                   ),
-                ),
                 const PopupMenuItem(value: 'remove', child: Text('Remove')),
               ],
             ),

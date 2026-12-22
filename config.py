@@ -375,6 +375,13 @@ class RecordConfig:
 
 
 @dataclass
+class SelfDriveConfig:
+    enabled: bool = False        # allow /selfdrive: a driving computer looks through the camera and suggests how to steer (manual 37). It can't move him
+    model: str = "gnm"           # which model suggests: "gnm" (light and quick) or "vint" (slower). Live: /selfdrive model vint, or the app
+    expire_s: float = 0.8        # a suggestion counts for this long after its picture was taken
+
+
+@dataclass
 class RoutinesConfig:
     enabled: bool = True         # run the routines you set up (/routine add, or Manage Bob in the app; manual 36). None until you add one
     timezone: str = ""           # e.g. "America/Los_Angeles"; empty = the Pi's own time zone
@@ -419,6 +426,7 @@ class Config:
     colors: ColorsConfig = field(default_factory=ColorsConfig)
     dance: DanceConfig = field(default_factory=DanceConfig)
     record: RecordConfig = field(default_factory=RecordConfig)
+    selfdrive: SelfDriveConfig = field(default_factory=SelfDriveConfig)
     routines: RoutinesConfig = field(default_factory=RoutinesConfig)
     ble: BleConfig = field(default_factory=BleConfig)
     brain: BrainConfig = field(default_factory=BrainConfig)
@@ -443,6 +451,7 @@ def _follow_the_name(cfg: Config) -> None:
 # Settings that only make sense with certain words. A typo here must stop Bob, not quietly pick another behaviour
 # (for example "dcc" would otherwise be treated as servo mode and drive the wrong hardware).
 CHOICES = {
+    ("selfdrive", "model"): ("gnm", "vint"),
     ("drive", "type"): ("dc", "servo"),
     ("drive", "pwm"): ("auto", "hardware", "pigpio", "software"),
     ("camera", "source"): ("auto", "csi", "usb"),
@@ -484,6 +493,7 @@ LIVE_SETTINGS = {
     ("brain", "max_steps_per_tick"): (1, 20),
     ("brain", "effort"): None,
     ("brain", "fallbacks"): None,
+    ("selfdrive", "model"): None,
     ("drive", "left_invert"): None,
     ("drive", "right_invert"): None,
 }
@@ -495,6 +505,7 @@ APP_HIDDEN_SECTIONS = {"drive"}
 
 # What each one is, in plain words, for the app's editor (a test checks none is missing).
 SETTING_LABELS = {
+    "selfdrive.model": "Self-driving model (it only suggests)",
     "colors.min_percent": "Smallest colour patch to notice (% of the picture)",
     "colors.min_saturation": "How strong a colour must be",
     "colors.min_value": "How bright a colour must be",

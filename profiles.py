@@ -46,7 +46,7 @@ from pathlib import Path
 log = logging.getLogger("bob.profiles")
 
 OWNER = "(owner)"
-ALWAYS = {"estop", "help", "me", "record"}                         # nobody can be stopped from stopping Bob, or from asking what they may do
+ALWAYS = {"estop", "help", "me", "record", "selfdrive"}                         # nobody can be stopped from stopping Bob, or from asking what they may do
 ALIASES = {"stop": "estop", "h": "help", "?": "help", "whoami": "me", "hush": "pause", "go": "resume", "auto": "resume",
            "tell": "ask", "colour": "color", "colors": "color", "colours": "color", "cam": "camera", "mic": "listen",
            "vault": "secrets", "bluetooth": "ble", "profiles": "profile", "cost": "usage",

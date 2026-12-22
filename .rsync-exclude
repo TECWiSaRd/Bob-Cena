@@ -28,6 +28,8 @@ __pycache__
 /.bob-running
 /logs
 /recordings
+# the driving models run on another computer (manual 37)
+/driver/models
 /captures
 /voices
 /wakeword_clips

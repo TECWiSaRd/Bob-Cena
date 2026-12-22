@@ -257,6 +257,11 @@ max_minutes = 30.0         # the longest a single recording may last
 max_mb = 2000              # all recordings together; he stops when they reach this
 keep_free_mb = 1000        # and when the memory card has less than this left
 
+[selfdrive]
+enabled = false            # true = allow /selfdrive: a driving computer looks through the camera and suggests how to steer (manual 37). It can't move him
+model = "gnm"              # "gnm" (light and quick) or "vint" (slower). Live: /selfdrive model vint, or the switch in the app
+expire_s = 0.8             # a suggestion counts for this long after its picture was taken
+
 [routines]
 enabled = true             # run the routines you set up (/routine add, or Manage Bob in the app; manual 36). There are none until you add one
 timezone = ""              # e.g. "America/Los_Angeles"; empty = the Pi's own time zone

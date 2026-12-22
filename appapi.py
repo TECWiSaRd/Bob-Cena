@@ -103,9 +103,11 @@ class DeviceStore:
     def _hash(token: str) -> str:
         return hashlib.sha256(token.encode()).hexdigest()
 
-    def add(self, name: str, by: str = "", principal: Principal | None = None, shared: bool = False) -> tuple[str, str]:
+    def add(self, name: str, by: str = "", principal: Principal | None = None, shared: bool = False,
+            driver: bool = False) -> tuple[str, str]:
         """(device id, token). The token is shown once and never stored. `principal` is the person it belongs to; a `shared`
-        device (a tablet for everyone) belongs to nobody, and acts as whoever has switched in with their PIN (pins.py)."""
+        device (a tablet for everyone) belongs to nobody, and acts as whoever has switched in with their PIN (pins.py). A `driver`
+        is a computer that suggests steering (selfdrive.py): it belongs to nobody, and handle_v1 lets it do nothing else."""
         name = " ".join(str(name).split())[:40] or "device"
         with self._lock:
             if len(self.devices) >= MAX_DEVICES:
@@ -115,7 +117,9 @@ class DeviceStore:
                 ident, n = f"{base} ({n})", n + 1
             token = secrets.token_urlsafe(32)
             self.devices[ident] = {"token_hash": self._hash(token), "created": self._clock(), "last_seen": None, "by": by}
-            if shared:
+            if driver:
+                self.devices[ident]["driver"] = True
+            elif shared:
                 self.devices[ident]["shared"] = True
             elif principal is not None:
                 self.devices[ident]["principal"] = principal.as_dict()
@@ -148,7 +152,7 @@ class DeviceStore:
         import vault
         with self._lock:
             info = self.devices.get(ident)
-            if info is None or info.get("shared"):
+            if info is None or info.get("shared") or info.get("driver"):
                 return None
             v = vault.active()
             if v is not None:
@@ -175,7 +179,7 @@ class DeviceStore:
         from blecodec import short_id
         with self._lock:
             for ident, info in self.devices.items():
-                if info.get("shared"):                             # a Bluetooth message can't say who has switched in on a shared tablet
+                if info.get("shared") or info.get("driver"):       # a Bluetooth message can't say who has switched in on a shared tablet
                     continue
                 key = self._ble_key_of(ident, info)
                 if key and hmac.compare_digest(short_id(ident), str(short)):
@@ -186,11 +190,15 @@ class DeviceStore:
         with self._lock:
             return bool(self.devices.get(ident, {}).get("shared"))
 
+    def is_driver(self, ident: str) -> bool:
+        with self._lock:
+            return bool(self.devices.get(ident, {}).get("driver"))
+
     def set_shared(self, name: str, on: bool) -> str | None:
         """Make a paired device a shared tablet (or a personal one again). The device's name, or None if there is no such device."""
         with self._lock:
             hit = next((k for k in self.devices if k.lower() == name.lower()), None)
-            if hit is None:
+            if hit is None or self.devices[hit].get("driver"):     # (a driving computer never becomes a tablet)
                 return None
             if on:
                 self.devices[hit]["shared"] = True
@@ -229,7 +237,7 @@ class DeviceStore:
             for ident, info in sorted(self.devices.items()):
                 seen = info.get("last_seen")
                 who = Principal.from_dict(info.get("principal"))
-                out.append({"name": ident, "shared": bool(info.get("shared")), "person": who.display if who else None,
+                out.append({"name": ident, "shared": bool(info.get("shared")), "driver": bool(info.get("driver")), "person": who.display if who else None,
                             "kind": who.kind if who else None, "by": info.get("by") or "",
                             "minutes_ago": None if not seen else max(0, int((self._clock() - seen) / 60))})
         return out
@@ -241,7 +249,8 @@ class DeviceStore:
                 seen = info.get("last_seen")
                 ago = "never used" if not seen else f"last used {max(0, int((self._clock() - seen) / 60))} min ago"
                 who = Principal.from_dict(info.get("principal"))
-                whose = "everyone (a shared tablet: people switch in with their PIN)" if info.get("shared") else \
+                whose = "self-driving (a driving computer: it can only look and suggest)" if info.get("driver") else \
+                    "everyone (a shared tablet: people switch in with their PIN)" if info.get("shared") else \
                     who.label if who else "nobody yet (paired before people were recorded)"
                 out.append(f"{ident} for {whose}, "
                            f"paired by {info.get('by') or '?'}, {ago}")
@@ -256,17 +265,17 @@ class Pairing:
         self._codes: dict[str, dict] = {}              # code -> {"expires", "by", "wrong"}
         self._lock = threading.Lock()
 
-    def new_code(self, by: str, principal: Principal | None = None, shared: bool = False) -> str:
+    def new_code(self, by: str, principal: Principal | None = None, shared: bool = False, driver: bool = False) -> str:
         """A one-time code. With a `principal`, it is an invite for that person: whoever uses it becomes them. A `shared` code
-        pairs a tablet for everyone, which belongs to nobody (pins.py)."""
+        pairs a tablet for everyone, which belongs to nobody (pins.py), and a `driver` code a computer that suggests steering (selfdrive.py)."""
         code = "".join(secrets.choice(ALPHABET) for _ in range(CODE_LENGTH))
         with self._lock:
             self._purge()
             if len(self._codes) >= 3:                           # a few at a time is plenty
                 oldest = min(self._codes, key=lambda c: self._codes[c]["expires"])
                 del self._codes[oldest]
-            self._codes[code] = {"expires": self._clock() + CODE_LIFETIME, "by": by, "wrong": 0, "principal": None if shared else principal,
-                                "shared": shared}
+            self._codes[code] = {"expires": self._clock() + CODE_LIFETIME, "by": by, "wrong": 0, "principal": None if shared or driver else principal,
+                                "shared": shared, "driver": driver}
         return code
 
     def _purge(self) -> None:
@@ -296,8 +305,8 @@ class Pairing:
                 return None
             info = self._codes[match]
             person = info.get("principal")
-            shared = bool(info.get("shared"))
-            if person is None and user and self.identity is not None and not shared:
+            shared, driver = bool(info.get("shared")), bool(info.get("driver"))
+            if person is None and user and self.identity is not None and not shared and not driver:
                 try:
                     person = self.identity.resolve(user)
                 except IdentityError as e:
@@ -306,13 +315,15 @@ class Pairing:
                     raise PairingRefused(f"{person.display} is a login on this Pi. Ask {self.identity.owner} (or {person.display}) "
                                          f"for an invite made for that name: /pair {person.display}")
             by = self._codes.pop(match)["by"]               # single use
-        ident, token = self.devices.add(device, by, person, shared=shared)
-        history.record("device", f"paired {ident} for {'everyone (shared tablet)' if shared else person.label if person else 'nobody in particular'}", by)
-        log.info("Device paired: %s for %s (code from %s)", ident,
-                 "everyone (shared tablet)" if shared else person.label if person else "nobody in particular", by)
+        ident, token = self.devices.add(device, by, person, shared=shared, driver=driver)
+        whose = "self-driving suggestions" if driver else "everyone (shared tablet)" if shared else person.label if person else "nobody in particular"
+        history.record("device", f"paired {ident} for {whose}", by)
+        log.info("Device paired: %s for %s (code from %s)", ident, whose, by)
         reply = {"token": token, "device": ident, "name": self.robot, "fingerprint": self.fingerprint,
                  "server_proof": server_proof(match, nonce, self.fingerprint, token)}
-        if shared:
+        if driver:
+            reply["driver"] = True
+        elif shared:
             reply["shared"] = True
         elif person is not None:
             reply["user"] = person.display
@@ -579,6 +590,49 @@ def _set_pin(h, server, person: str | None):
     return h._json({"ok": True, "person": person})
 
 
+def _driving_computer(h, server, c, who: str, path: str, method: str, query):
+    """Everything a driving computer may do (selfdrive.py, manual 37): read what it should suggest for, fetch the camera's picture and the route
+    while the owner has it switched on, and send a suggestion. Nothing here moves Bob, and nothing else is answered."""
+    sd = getattr(c, "selfdrive", None)
+    if path == "/unpair" and method == "POST":
+        h.close_connection = True
+        return h._json({"removed": server.devices.remove(who)})
+    if path != "/driver" and not path.startswith("/driver/"):
+        h.close_connection = True                                            # (a refused request's body was never read)
+        return h._json({"error": "a driving computer can only look and suggest"}, 403)
+    if sd is None:
+        h.close_connection = True
+        return h._json({"error": "self-driving is off in Bob's settings ([selfdrive] enabled)"}, 503)
+    sd.seen(who)
+    if path == "/driver" and method == "GET":
+        return h._json(sd.state())
+    if path == "/driver/picture" and method == "GET":
+        if not sd.on:
+            return h._json({"error": "off"}, 409)
+        stamp = sd.stamp()                                                   # before the picture, so it never looks newer than it is
+        frame = server.hub.get()
+        if frame is None:
+            return h._json({"error": "camera off or unavailable"}, 503)
+        return h._send(200, frame, "image/jpeg", [("X-Bob-Stamp", stamp)])
+    if path == "/driver/route" and method == "GET":
+        try:
+            n = int(query.get("n", ["0"])[0])
+        except ValueError:
+            return h._json({"error": "bad request"}, 400)
+        picture = sd.route_picture(query.get("name", [""])[0], n)
+        return h._json({"error": "no such picture"}, 404) if picture is None else h._send(200, picture, "image/jpeg")
+    if path == "/driver/suggest" and method == "POST":
+        body = _read_json(h)
+        if body is None:
+            return None
+        problem = sd.suggest(body)
+        if problem == "bad request":
+            return h._json({"error": problem}, 400)
+        return h._json({**sd.state(), "taken": problem is None, "why": problem or ""})
+    h.close_connection = True
+    return h._json({"error": "not found"}, 404)
+
+
 def handle_v1(h, server, method: str, url, query) -> None:
     """Route one /api/v1/... request."""
     path = url.path[len("/api/v1"):].rstrip("/") or "/"
@@ -612,6 +666,8 @@ def handle_v1(h, server, method: str, url, query) -> None:
     if who is None:
         return
     is_device = who in server.devices.devices
+    if is_device and server.devices.is_driver(who):                          # first of all: none of what follows is for a driving computer
+        return _driving_computer(h, server, c, who, path, method, query or {})
     shared = is_device and server.devices.is_shared(who)
     if shared:
         # A tablet for everyone acts as whoever has switched in on it (pins.py); until someone does, it is locked.

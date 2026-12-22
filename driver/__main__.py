@@ -1,0 +1,58 @@
+"""python -m driver get-models | pair ADDRESS | run | compare DRIVE [ROUTE]      (manual 37)"""
+from __future__ import annotations
+
+import argparse
+import socket
+import sys
+from pathlib import Path
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m driver", description="Suggests to Bob how to steer. It can't move him.")
+    sub = ap.add_subparsers(dest="what", required=True)
+    sub.add_parser("get-models", help="download GNM and ViNT")
+    p = sub.add_parser("pair", help="connect this computer to Bob, once (type /pair driver on Bob for the code)")
+    p.add_argument("address", help="Bob's address, like bob.local:8443 or his Tailscale address")
+    p.add_argument("--name", default=socket.gethostname().split(".")[0])
+    for name, text in (("run", "suggest, whenever Bob has it switched on"), ("compare", "see how both models would have driven a recorded drive")):
+        p = sub.add_parser(name, help=text)
+        p.add_argument("--models", type=Path, default=Path(__file__).resolve().parent / "models")
+        p.add_argument("--device", choices=("auto", "GPU", "CPU", "onnx"), default="auto")
+        if name == "compare":
+            p.add_argument("drive", type=Path)
+            p.add_argument("route", type=Path, nargs="?")
+    a = ap.parse_args(argv)
+    from .link import Link, LinkError, split_address
+    try:
+        if a.what == "get-models":
+            from .get_models import get
+            get()
+        elif a.what == "pair":
+            link = Link(*split_address(a.address), timeout=15)
+            reply = link.pair(input("The code Bob shows: "), a.name)
+            link.save()
+            print(f"Paired with {reply.get('name', 'Bob')}. Now: python -m driver run")
+        else:
+            from .models import NAMES, Model
+            models = {}
+            link = Link.load() if a.what == "run" else None
+            for name in NAMES:
+                print(f"getting {NAMES[name]} ready (the first time can take some minutes)...", flush=True)
+                models[name] = Model(name, a.models, a.device)
+            if a.what == "compare":
+                from .compare import compare, table
+                route = a.route or a.drive
+                print(table([compare(a.drive, route, m) for m in models.values()], a.drive.resolve() == route.resolve()))
+            else:
+                from .run import Driver
+                Driver(link, models, say=lambda text: print(text, flush=True)).forever()
+    except (LinkError, OSError, ValueError, RuntimeError) as e:
+        print(e, file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

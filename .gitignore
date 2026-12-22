@@ -40,3 +40,5 @@ nicknames.json
 nicknames.json.tmp
 routines.json
 routines.json.tmp
+# the driving models are downloaded (python -m driver get-models), not kept here
+/driver/models/

@@ -41,6 +41,7 @@ from faces import FaceBook, FaceService, SFaceBackend
 from colors import NAMES as COLOR_NAMES, ColorFinder, ColorFollower
 from dance import NAMES as DANCE_NAMES, Dancer
 from recorder import DriveRecorder
+from selfdrive import MODELS as DRIVE_MODELS, SelfDrive
 from routines import Routines
 import history
 from wheelcheck import WheelTest, describe_pins, pin_problems, wheel_list
@@ -109,6 +110,7 @@ Commands (text without a leading / is said to Bob; /ask TEXT makes him answer no
   /routines             things Bob does at set times: /routine add NAME at 07:30 weekdays do say good morning; music play (owner; manual 36)
   /history [words]      what happened: routines, profile changes, devices, tablet PINs, owner commands, emergency stops (owner; manual 36)
   /record on [minutes]  keep pictures together with the steering, for a self-driving model (owner; anyone can /record off). manual 35
+  /selfdrive            another computer suggests how to steer, on a route you recorded; it can't move him (on|off, model, route). manual 37
   /color follow COLOR   drive toward that colour until stopped (/color follow off, /stop, /estop); /color alone just looks
   /follow [seconds]     follow the nearest face (default 30 s); /follow off stops it
   /find [seconds]       turn slowly on the spot until a face is seen, then say so (/find off stops)
@@ -281,11 +283,13 @@ class Controller:
         self.wheel_test = WheelTest(cfg, self.drive, say=lambda text: self.background(self.audio.say, text))
         self._last_manual = float("-inf")
         self.recorder = None
+        self.selfdrive = SelfDrive(cfg.selfdrive, BASE / "recordings") if cfg.selfdrive.enabled else None     # (it is never given the wheels)
         if cfg.record.enabled:
             self.recorder = DriveRecorder(cfg.record, BASE / "recordings", self.drive,
                                           picture=lambda: self.stream.hub.get() if self.stream else self.camera.capture_jpeg(),
                                           camera_on=lambda: self.camera.enabled, steering=self._steering,
                                           distance=lambda: self.ranger.distance_cm if self.ranger.enabled else None,
+                                          suggestion=lambda: self.selfdrive.current() if self.selfdrive else None,
                                           on_end=lambda result: self.timeline.record("recording", result=result))
         if cfg.colors.enabled:
             try:
@@ -709,6 +713,40 @@ class Controller:
         return (f"recording for up to {minutes or self.cfg.record.default_minutes:g} min, whenever he moves: pictures and steering, kept on the Pi. "
                 "Anyone in view is in the pictures, so tell them. /record off stops it")
 
+    def selfdrive_command(self, words: list[str], owner: bool, by: str | None) -> str:
+        """/selfdrive: another computer suggests how to steer (manual 37). It can't move him. Only the owner sets it up; anyone may switch it off."""
+        sd = self.selfdrive
+        if sd is None:
+            return "self-driving suggestions are off ([selfdrive] enabled in config.local.toml, then restart; manual 37)"
+        word = words[0] if words else ""
+        if word in ("off", "stop"):
+            sd.stop()
+            return "self-driving suggestions are off"
+        if not word:
+            return sd.describe()
+        if not owner:
+            return "only the owner can set up self-driving (anyone can switch it off: /selfdrive off)"
+        if word == "on" and len(words) == 1:
+            err = sd.start()
+            return f"can't start: {err}" if err else \
+                (f"{DRIVE_MODELS[sd.model]} is suggesting how to steer, and can't move him" if sd.connected() else
+                 "on, but no driving computer is connected yet: start the driver program there (manual 37)")
+        if word == "model" and len(words) == 1:
+            return f"{DRIVE_MODELS[sd.model]} (/selfdrive model gnm|vint)"
+        if word == "model" and len(words) == 2:
+            if words[1] not in DRIVE_MODELS:
+                return f"pick one of: {', '.join(DRIVE_MODELS)}"
+            self.set_command(f"selfdrive.model {words[1]}", "owner")
+            return f"{DRIVE_MODELS[sd.model]} will suggest from now on"
+        if word == "route" and len(words) == 2:
+            if words[1] in ("none", "off"):
+                sd.forget_route()
+                return "no route, and suggestions are off"
+            err = sd.set_route(words[1])
+            return f"can't use that: {err}" if err else \
+                f"route {sd.route}: {sd.state()['pictures']} pictures. While it is on, the driving computer gets them and what the camera sees"
+        return "usage: /selfdrive | on | off | model gnm|vint | route NAME|none"
+
     def dance_command(self, words: list[str]) -> str:
         """/dance [party|wiggle|spin|steps] [seconds]: a little dance that keeps him roughly in one spot. /dance off stops it."""
         d = self.dancer
@@ -803,6 +841,13 @@ class Controller:
                     + (f"  People with a PIN: {', '.join(people)}\n" if people else
                        "  Nobody has a PIN yet: set one in the app (More, Tablet PIN) or on the Pi with python3 pins.py set NAME\n")
                     + f"  Bob should appear by himself on this network; if not, enter the address {host}.local:{port}")
+        if name.strip().lower() == "driver":
+            # A computer that suggests steering (selfdrive.py, manual 37): it belongs to nobody and can only look and suggest
+            if role != "owner":
+                return "only the owner can pair a driving computer"
+            code = stream.pairing.new_code(by or "the console", driver=True)
+            return (f"Pairing code for a DRIVING COMPUTER: {show_code(code)}\n  Good for 5 minutes, one computer. There, run: python -m driver pair "
+                    f"{host}.local:{port}\n  It will be able to see the camera while /selfdrive is on, and to suggest steering. Nothing else")
         try:
             me = self.identity.resolve(by) if by else self.identity.resolve(self.identity.owner)
             target = self.identity.resolve(name) if name.strip() else me
@@ -1343,7 +1388,7 @@ class Controller:
 
     # Commands worth a line in the activity history (only when they change something: not "/devices" alone, nor "show").
     AUDITED = {"update", "shutdown", "pair", "devices", "pin", "pins", "nick", "nickname", "profile", "profiles", "minduty", "trim", "calibrate",
-               "record", "speed", "motion", "camera", "clear", "wheels", "face", "faces"}
+               "record", "selfdrive", "speed", "motion", "camera", "clear", "wheels", "face", "faces"}
 
     def handle(self, line: str, by: str | None = None, role: str = "owner") -> str | None:
         text = line.strip()
@@ -1457,6 +1502,8 @@ class Controller:
                 return self.wheels_command(arg.lower().split())
             case "record":
                 return self.record_command(arg.lower().split(), profile.owner, by)
+            case "selfdrive":
+                return self.selfdrive_command(arg.lower().split(), profile.owner, by)
             case "me" | "whoami":
                 name = "the owner" if profile.owner else profile.name
                 return f"you are {name}: {profile.summary()}"
