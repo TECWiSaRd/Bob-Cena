@@ -47,8 +47,6 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final s = context.watch<AppState>();
     final scheme = Theme.of(context).colorScheme;
-    final top = MediaQuery.of(context).padding.top;
-
     // A shared tablet starts every person on the home page with fresh screens (nothing half-typed by the last person).
     if (s.sharedTablet && s.tabletPerson != _person) {
       _person = s.tabletPerson;
@@ -64,64 +62,62 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     _wasLocked = s.locked;
 
-    final banners = Column(
-      children: [
-        if (_tab != null && (!s.online || s.problem != null))
-          MaterialBanner(
-            backgroundColor: scheme.surface,
-            content: Text(s.problem ?? 'Connecting...'),
-            leading: Icon(s.revoked ? Icons.lock : Icons.cloud_off),
-            actions: [
-              if (s.revoked)
-                TextButton(onPressed: s.forget, child: const Text('Pair again'))
-              else
-                TextButton(onPressed: s.poll, child: const Text('Retry')),
-            ],
+    final banners = <MaterialBanner>[
+      if (_tab != null && (!s.online || s.problem != null))
+        MaterialBanner(
+          backgroundColor: scheme.surface,
+          content: Text(s.problem ?? 'Connecting...'),
+          leading: Icon(s.revoked ? Icons.lock : Icons.cloud_off),
+          actions: [
+            if (s.revoked)
+              TextButton(onPressed: s.forget, child: const Text('Pair again'))
+            else
+              TextButton(onPressed: s.poll, child: const Text('Retry')),
+          ],
+        ),
+      if (_tab == null && s.revoked)
+        MaterialBanner(
+          backgroundColor: scheme.surface,
+          content: Text(s.problem ?? ''),
+          leading: const Icon(Icons.lock),
+          actions: [
+            TextButton(onPressed: s.forget, child: const Text('Pair again')),
+          ],
+        ),
+      if (s.recording)
+        MaterialBanner(
+          key: const Key('recording-banner'),
+          backgroundColor: scheme.surface,
+          leading: const Icon(Icons.fiber_manual_record, color: BobColors.red),
+          content: const Text(
+            'Recording: Bob is saving what his camera sees while he drives.',
           ),
-        if (_tab == null && s.revoked)
-          MaterialBanner(
-            backgroundColor: scheme.surface,
-            content: Text(s.problem ?? ''),
-            leading: const Icon(Icons.lock),
-            actions: [
-              TextButton(onPressed: s.forget, child: const Text('Pair again')),
-            ],
-          ),
-        if (s.recording)
-          MaterialBanner(
-            key: const Key('recording-banner'),
-            backgroundColor: scheme.surface,
-            leading: const Icon(
-              Icons.fiber_manual_record,
-              color: BobColors.red,
-            ),
-            content: const Text(
-              'Recording: Bob is saving what his camera sees while he drives.',
-            ),
-            actions: [
-              if (s.locked)
-                const SizedBox.shrink()
-              else
-                TextButton(
-                  onPressed: () =>
-                      flip(context, {'recording': false}, '/record off'),
-                  child: const Text('Stop'),
-                ),
-            ],
-          ),
-        if (s.estop)
-          MaterialBanner(
-            backgroundColor: scheme.errorContainer,
-            content: const Text('Emergency stop is ON. The motors are locked.'),
-            actions: [
+          actions: [
+            if (s.locked)
+              const SizedBox.shrink()
+            else
               TextButton(
-                onPressed: () => s.send('/clear'),
-                child: const Text('Release'),
+                onPressed: () =>
+                    flip(context, {'recording': false}, '/record off'),
+                child: const Text('Stop'),
               ),
-            ],
-          ),
-      ],
-    );
+          ],
+        ),
+      if (s.estop)
+        MaterialBanner(
+          backgroundColor: scheme.errorContainer,
+          content: const Text('Emergency stop is ON. The motors are locked.'),
+          actions: [
+            TextButton(
+              onPressed: () => s.send('/clear'),
+              child: const Text('Release'),
+            ),
+          ],
+        ),
+    ];
+    // The phone's clock and battery are drawn over the top of the app. The first banner makes room for them, or the page does when there
+    // is no banner, but never both.
+    final top = banners.isEmpty ? MediaQuery.of(context).padding.top : 0.0;
 
     final body = s.locked
         ? const LockScreen()
@@ -169,24 +165,46 @@ class _HomeScreenState extends State<HomeScreen> {
           Positioned.fill(
             child: Column(
               children: [
-                banners,
+                ColoredBox(
+                  color:
+                      banners.firstOrNull?.backgroundColor ??
+                      Colors.transparent,
+                  child: SafeArea(
+                    top: banners.isNotEmpty,
+                    bottom: false,
+                    child: Column(children: banners),
+                  ),
+                ),
                 Expanded(
-                  child: KeyedSubtree(key: ValueKey(_person), child: body),
+                  child: MediaQuery.removePadding(
+                    context: context,
+                    removeTop: banners.isNotEmpty,
+                    child: Stack(
+                      children: [
+                        Positioned.fill(
+                          child: KeyedSubtree(
+                            key: ValueKey(_person),
+                            child: body,
+                          ),
+                        ),
+                        if (person != null)
+                          Positioned(
+                            top: top + 8,
+                            right: 16,
+                            child: ActionChip(
+                              key: const Key('tablet-lock'),
+                              avatar: const Icon(Icons.lock_outline, size: 18),
+                              label: Text('${s.shown(person)} · Lock'),
+                              onPressed: s.lockTablet,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
               ],
             ),
           ),
-          if (person != null)
-            Positioned(
-              top: top + 8,
-              right: 16,
-              child: ActionChip(
-                key: const Key('tablet-lock'),
-                avatar: const Icon(Icons.lock_outline, size: 18),
-                label: Text('${s.shown(person)} · Lock'),
-                onPressed: s.lockTablet,
-              ),
-            ),
           Align(
             alignment: Alignment.bottomCenter,
             // On the home page there is no bar under the stop button; it rides above where the icons are, and settles
