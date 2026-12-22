@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
+import 'drive_sender.dart';
 import 'mjpeg.dart';
 import 'pairing.dart';
 import 'profile.dart';
@@ -137,10 +138,37 @@ class BobClient implements ManageApi {
     String path, {
     Map<String, dynamic>? body,
     bool auth = true,
+    Duration? limit,
   }) async {
+    if (limit == null) return _exchange(method, path, body, auth, (_) {});
+    // Give up on the whole thing after [limit], and really drop it: left alone it could still get through later.
+    HttpClientRequest? sent;
+    var over = false;
+    final reply = _exchange(method, path, body, auth, (r) {
+      sent = r;
+      if (over) r.abort();
+    });
+    return reply.timeout(
+      limit,
+      onTimeout: () {
+        over = true;
+        sent?.abort();
+        throw TimeoutException('Bob took too long to answer', limit);
+      },
+    );
+  }
+
+  Future<Map<String, dynamic>> _exchange(
+    String method,
+    String path,
+    Map<String, dynamic>? body,
+    bool auth,
+    void Function(HttpClientRequest) opened,
+  ) async {
     final req = await _http
         .openUrl(method, _uri(path))
         .timeout(const Duration(seconds: 8));
+    opened(req);
     if (auth && token != null) {
       req.headers.set('Authorization', 'Bearer $token');
     }
@@ -223,15 +251,23 @@ class BobClient implements ManageApi {
     );
   }
 
-  Future<Map<String, dynamic>> status() => _json('GET', '/api/v1/status');
+  Future<Map<String, dynamic>> status() async {
+    final s = await _json('GET', '/api/v1/status');
+    driving.clock.heard(s['clock']);
+    return s;
+  }
 
   Future<String> command(String text) async =>
       ((await _json('POST', '/api/v1/cmd', body: {'cmd': text}))['output'] ??
               '')
           .toString();
 
-  Future<void> drive(double left, double right) =>
-      _json('POST', '/api/v1/drive', body: {'left': left, 'right': right});
+  /// Everything that drives him goes through here, in order and never late.
+  late final DriveSender driving = DriveSender(
+    (body, limit) => _json('POST', '/api/v1/drive', body: body, limit: limit),
+  );
+
+  Future<void> drive(double left, double right) => driving.drive(left, right);
 
   /// Who this device is for on Bob, and what their profile lets them do: {"person", "owner", "profile": {...} or null}.
   Future<Map<String, dynamic>> me() => _json('GET', '/api/v1/me');

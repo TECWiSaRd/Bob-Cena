@@ -16,13 +16,13 @@ import hashlib
 import hmac
 import json
 import logging
-import math
 import os
 import secrets
 import threading
 import time
 from pathlib import Path
 
+import driveorder
 import history
 from identity import Identity, IdentityError, Principal
 
@@ -718,17 +718,8 @@ def handle_v1(h, server, method: str, url, query) -> None:
         body = _read_json(h)
         if body is None:
             return
-        try:
-            left, right = float(body.get("left", 0)), float(body.get("right", 0))
-        except (ValueError, TypeError, OverflowError):                      # (a number too big for a float is an OverflowError)
-            return h._json({"error": "bad request"}, 400)
-        if not (math.isfinite(left) and math.isfinite(right)):              # NaN and infinity are refused, not clamped to full speed
-            return h._json({"error": "bad request"}, 400)
-        left, right = max(-1.0, min(1.0, left)), max(-1.0, min(1.0, right))
-        if left == 0 and right == 0:
-            c.drive.stop()
-            return h._json({"output": ""})
-        return h._json({"output": c.manual(left, right, 0.4, by=f"app:{label}")})
+        reply = driveorder.handle(server.drive_order, c, f"device {who}" if is_device else f"web {who}", f"app:{label}", body)
+        return h._json({"error": "bad request"}, 400) if reply is None else h._json(reply)
     if path == "/ble" and method == "POST":
         if _read_json(h) is None:                                           # (the body must be read, or it spoils the next request on this connection)
             return

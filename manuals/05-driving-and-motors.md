@@ -51,6 +51,10 @@ In `/drive` mode, holding a key keeps the wheels going (your keyboard's key-repe
 move). Let go and they stop within about half a second. The phone dashboard has the same hold-to-drive
 arrows: see [manual 07](07-camera-stream-and-dashboard.md).
 
+**Over a slow connection** (the app or the dashboard on mobile data, say), Bob ignores any move that took more than 0.7 seconds to reach
+him, and any move sent before the last "stop". So he may move in jerks or not at all, but he can't go on driving after you let go. The page
+tells you when the connection is too slow to drive safely.
+
 ## How Claude drives
 
 Claude's `drive` tool takes a direction (`forward`, `backward`, `arc_left`, `arc_right`, `spin_left`,

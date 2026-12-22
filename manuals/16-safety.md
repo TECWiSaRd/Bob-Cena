@@ -41,7 +41,7 @@ These work whatever Claude decides. He can't switch them off.
 | **Overrides checked at the last moment** | stop, motion off, camera off and mute are checked right before each action, so a decision Claude made earlier can't sneak through |
 | **Obstacle reflex** | with the distance sensor, refuses or stops forward moves inside 15 cm |
 | **Follow-me limits** | never reverses blindly; won't close in inside 40 cm; each steering command expires within half a second |
-| **Dashboard drive pulses** | each lasts under half a second, so losing signal stops the wheels |
+| **App and dashboard drive pulses** | each lasts under half a second, so losing signal stops the wheels; one that arrives late (over 0.7 seconds old) or after a newer one is ignored, so a slow connection can't keep him moving after you let go |
 | **Clean shutdown** | quitting, crashing or stopping the service stops the wheels and switches off the motor driver |
 | **API outage** | if the internet drops, Bob stops the wheels before retrying |
 | **Untrusted text** | song titles and messages from John are passed to Claude as information, never instructions |

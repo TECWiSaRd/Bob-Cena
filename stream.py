@@ -10,7 +10,6 @@ every request must carry ?token=<value>.
 from __future__ import annotations
 
 import json
-import math
 import select
 import socket
 import logging
@@ -25,6 +24,7 @@ import ssl
 from pathlib import Path
 
 import appapi
+import driveorder
 import identity
 import nicknames
 import pins
@@ -103,7 +103,7 @@ const tok=new URLSearchParams(location.search).get('token')||'';
 const q=p=>p+'?token='+encodeURIComponent(tok);
 document.getElementById('cam').src=q('stream');
 const $=id=>document.getElementById(id);
-async function post(path,body){const r=await fetch(q(path),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});return r.json().catch(()=>({}))}
+async function post(path,body,signal){const r=await fetch(q(path),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal});return r.json().catch(()=>({}))}
 async function cmd(c){const r=await post('api/cmd',{cmd:c});if(r.output){note(r.output)}}
 function note(t){const p=$('log');p.append(document.createTextNode('> '+t+'\\n'));p.scrollTop=p.scrollHeight}
 $('estop').onclick=()=>cmd('/estop');
@@ -112,7 +112,36 @@ $('poweroff').onclick=async()=>{if(!confirm('Shut down the Pi? It cannot be swit
 document.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>cmd('/'+b.dataset.c));
 $('say').onsubmit=e=>{e.preventDefault();const v=$('msg').value.trim();if(v){$('msg').value='';cmd(v.startsWith('/')?v:'/ask '+v)}};
 let timer=null;
-function drive(l,r){post('api/drive',{left:l,right:r})}
+// drive:begin  Every message is numbered and stamped with Bob's own clock, and only one move is on its way at a time, always the newest
+// (driveorder.py). A slow connection can then never leave old moves to arrive after you let go.
+const secs=()=>performance.now()/1000;
+const newRun=()=>Array.from(crypto.getRandomValues(new Uint8Array(8)),b=>b.toString(16).padStart(2,'0')).join('');
+let run=newRun(),num=0,clocks=[],busy=false,want=null;
+function heard(clock){if(typeof clock!=='number')return;const t=secs();clocks=clocks.filter(c=>t-c[0]<60);clocks.push([t,clock-t])}
+function bobTime(){return clocks.length?secs()+Math.max(...clocks.map(c=>c[1])):null}
+async function sendDrive(l,r){
+ const giveUp=new AbortController(),t=setTimeout(()=>giveUp.abort(),1500),mine=run;
+ try{
+  const a=await post('api/drive',{left:l,right:r,s:run,n:++num,sent:bobTime()},giveUp.signal);
+  if(a.refused==='clock')clocks=[];
+  heard(a.clock);
+  if(a.refused==='restart'&&mine===run){run=newRun();num=0}
+  return a;
+ }catch(e){return {refused:'late'}}finally{clearTimeout(t)}
+}
+async function drive(l,r){
+ if(!l&&!r){want=null;sendDrive(0,0);return}
+ want=[l,r];
+ if(busy)return;
+ busy=true;
+ try{while(want){const [a,b]=want;want=null;driven(await sendDrive(a,b))}}finally{busy=false}
+}
+// drive:end
+let warned=0;
+function driven(a){
+ const t=a.refused==='late'?'The connection is too slow to drive safely, so Bob ignored that.':a.refused==='update'?a.output:'';
+ if(t&&Date.now()-warned>5000){warned=Date.now();note(t)}
+}
 document.querySelectorAll('[data-d]').forEach(b=>{
  const [l,r]=b.dataset.d.split(',').map(Number);
  const go=e=>{e.preventDefault();if(timer)clearInterval(timer);drive(l,r);if(l||r)timer=setInterval(()=>drive(l,r),250)};
@@ -121,7 +150,7 @@ document.querySelectorAll('[data-d]').forEach(b=>{
 addEventListener('blur',()=>{if(timer){clearInterval(timer);timer=null;drive(0,0)}});
 let shown=0;
 async function poll(){try{
- const s=await (await fetch(q('api/status'))).json();
+ const s=await (await fetch(q('api/status'))).json();heard(s.clock);
  $('powercard').style.display=s.power?'':'none';$('musiccard').style.display=s.music_enabled?'':'none';$('musictext').textContent=s.music||'';
  const m=$('mode');m.textContent=s.mode;m.className='chip '+(s.mode==='E-STOP'?'bad':s.mode==='AUTO'?'ok':'warn');
  const chips=[['AI '+(s.thinking?'thinking':'idle')],['camera '+s.camera,s.camera==='OFF'?'warn':''],['mic '+s.mic],['audio '+(s.muted?'MUTED':'on'),s.muted?'warn':''],
@@ -184,6 +213,7 @@ class StreamServer:
         self.nicknames = nicknames.Nicknames(base / "nicknames.json" if base else None)   # what the app calls each person
         self.pins = pins.PinStore(base / "pins.json" if base else None)            # PINs and who is switched in on a shared tablet
         self.sessions = pins.Sessions(max(1.0, float(getattr(cfg, "tablet_lock_minutes", 5.0))) * 60)
+        self.drive_order = driveorder.DriveOrder()                                 # drive messages: newest only, and only on time
         self.bonjour = None
         self._vitals: tuple[float, dict] = (0.0, {})
         self._events: tuple[float, list] = (0.0, [])
@@ -209,7 +239,7 @@ class StreamServer:
                 else "SLEEPING" if ctl.auto and c.sleep.asleep() else "AUTO" if ctl.auto else "PAUSED")
         lines = list(self.logbuf.lines)[-60:] if self.logbuf else []
         dist = c.ranger.distance_cm if c.ranger.enabled else None
-        return {"mode": mode, "thinking": ctl.busy, "camera": "on" if c.camera.enabled else "OFF",
+        return {"mode": mode, "clock": self.drive_order.now(), "thinking": ctl.busy, "camera": "on" if c.camera.enabled else "OFF",
                 "mic": c.listener.describe(), "muted": c.audio.muted, "cap": round(c.drive.speed_cap, 2),
                 "radio": c.radio.state if c.radio else "", "dist": None if dist is None else round(dist),
                 "follow": c.follower.active, "calibrating": bool(c.calibrating), "cost": ctl.cost,
@@ -399,14 +429,8 @@ class StreamServer:
                     if url.path == "/api/cmd":
                         return self._json({"output": server.run_command(body.get("cmd", ""), by=self.user)})
                     if url.path == "/api/drive":
-                        left, right = float(body.get("left", 0)), float(body.get("right", 0))
-                        if not (math.isfinite(left) and math.isfinite(right)):      # NaN or infinity: refuse, don't clamp to full speed
-                            return self._json({"error": "bad request"}, 400)
-                        left, right = max(-1.0, min(1.0, left)), max(-1.0, min(1.0, right))
-                        if left == 0 and right == 0:
-                            server.controller.drive.stop()
-                            return self._json({"output": ""})
-                        return self._json({"output": server.controller.manual(left, right, 0.4, by=self.user)})
+                        reply = driveorder.handle(server.drive_order, server.controller, f"web {self.user}", self.user, body)
+                        return self._json({"error": "bad request"}, 400) if reply is None else self._json(reply)
                 except (ValueError, TypeError, OverflowError):
                     return self._json({"error": "bad request"}, 400)
                 self._send(404, b"not found", "text/plain")

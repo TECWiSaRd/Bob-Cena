@@ -580,7 +580,10 @@ class AppState extends ChangeNotifier {
       return;
     }
     client?.close();
-    client = BobClient.fromProfile(p);
+    client = BobClient.fromProfile(p)
+      ..driving.onChanged = () {
+        if (!_disposed) notifyListeners();
+      };
     me = null;
     _idle?.cancel();
     tabletPeople = [];

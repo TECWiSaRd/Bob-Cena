@@ -97,10 +97,11 @@ void main() {
     await c.drive(0, 0);
     final seen = await a.ask('handled');
     expect((seen['handled'] as List).last, ['/say hi', 'app:Dart Test Mac']);
-    expect(seen['moves'], [
-      [0.5, -0.5],
+    final moves = seen['moves'] as List;
+    expect(moves.first, [0.5, -0.5]);
+    expect(moves.skip(1).toSet(), {
       'stop',
-    ]);
+    }); // (Bob stops twice for one stop, to be sure)
 
     final frames = await c
         .video()

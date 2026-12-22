@@ -10,6 +10,7 @@ import 'lock_screen.dart';
 import 'manage_screen.dart';
 import 'app_update.dart';
 import 'ble_panel.dart';
+import 'drive_sender.dart';
 import 'self_drive_card.dart';
 import 'widgets.dart';
 
@@ -195,9 +196,8 @@ class _DriveTabState extends State<DriveTab> {
     super.dispose();
   }
 
-  /// Stop locally first, so this tab's own timer cannot send another move after the stop. (A move request already on
-  /// its way can still arrive late, which is why an explicit stop is sent again even after the stick was released;
-  /// Bob's emergency stop is what guarantees the wheels stay off.) Bob is only told when this tab has driven, so
+  /// Stop locally first, so this tab's own timer cannot send another move after the stop. (Bob ignores a move that was
+  /// already on its way: see [DriveSender].) Bob is only told when this tab has driven, so
   /// leaving a tab that never drove does not interrupt someone else's manual drive. Redraw only from an event
   /// handler, never from dispose or the focus machinery.
   void _stopDriving({bool redraw = false}) {
@@ -289,6 +289,7 @@ class _DriveTabState extends State<DriveTab> {
   Widget build(BuildContext context) {
     final s = context.watch<AppState>();
     final client = s.client;
+    final trouble = client?.driving.trouble ?? DriveTrouble.none;
     final desktop = Platform.isMacOS || Platform.isWindows || Platform.isLinux;
     return Focus(
       focusNode: _focus,
@@ -319,11 +320,18 @@ class _DriveTabState extends State<DriveTab> {
             child: Text(
               !s.may('drive')
                   ? "Driving isn't allowed for you on this Bob (ask the owner). The emergency stop still works."
+                  : trouble == DriveTrouble.slow
+                  ? 'The connection is too slow to drive safely, so ${s.profile?.name ?? 'Bob'} is ignoring some of your driving. Try getting closer to the Wi-Fi.'
+                  : trouble == DriveTrouble.update
+                  ? '${s.profile?.name ?? 'Bob'} needs a newer version of this app before you can drive.'
                   : desktop
                   ? 'Drag the stick, or use W A S D / arrow keys. Space is the emergency stop.'
                   : 'Drag the stick to drive. He stops when you let go.',
+              key: const Key('drive-hint'),
               style: TextStyle(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                color: trouble == DriveTrouble.none
+                    ? Theme.of(context).colorScheme.onSurfaceVariant
+                    : Theme.of(context).colorScheme.error,
                 fontSize: 12,
               ),
               textAlign: TextAlign.center,

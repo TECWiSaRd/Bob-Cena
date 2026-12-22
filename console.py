@@ -78,9 +78,36 @@ class ConsoleUI:
             except curses.error:
                 continue
             if self.ctrl.driving_for(None):
-                self.drive_key(ch)
+                self.drive_keys(self.waiting(ch))
             else:
                 self.edit_key(ch)
+
+    def waiting(self, ch) -> list:
+        """This key and all the others already waiting."""
+        keys = [ch]
+        self.scr.timeout(0)
+        try:
+            while len(keys) < 1000:
+                keys.append(self.scr.get_wch())
+        except curses.error:
+            pass                                          # that was all of them
+        finally:
+            self.scr.timeout(100)
+        return keys
+
+    def drive_keys(self, typed: list) -> None:
+        """A held key repeats faster than a busy Pi can redraw the screen. Taken one per redraw the repeats would queue up, and Bob would
+        go on driving after the key was let go: so only the newest of the driving keys counts, and a stop beats those before it."""
+        keys = [k.lower() if isinstance(k, str) else k for k in typed]
+        ends = (" ", "x", "\x1b")
+        for i, key in enumerate(keys):
+            if key in DRIVE_KEYS and any(k in DRIVE_KEYS or k in ends for k in keys[i + 1:]):
+                continue
+            self.drive_key(key)
+            if key in ends[1:]:                           # left manual drive: whatever was typed after that is text again
+                for ch in typed[i + 1:]:
+                    self.edit_key(ch)
+                return
 
     # ---- drawing ----------------------------------------------------------
     def draw(self) -> None:
