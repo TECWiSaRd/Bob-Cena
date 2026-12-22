@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import logging
 import getpass
 import os
@@ -40,6 +41,8 @@ from faces import FaceBook, FaceService, SFaceBackend
 from colors import NAMES as COLOR_NAMES, ColorFinder, ColorFollower
 from dance import NAMES as DANCE_NAMES, Dancer
 from recorder import DriveRecorder
+from routines import Routines
+import history
 from wheelcheck import WheelTest, describe_pins, pin_problems, wheel_list
 from blelink import BleCore, BleLink
 from vision import FaceDetector, Follower
@@ -103,6 +106,8 @@ Commands (text without a leading / is said to Bob; /ask TEXT makes him answer no
   /ble                  Bluetooth control from the Bob app (manual 31): is it running, who has been talking to him
   /dance [name] [secs]  a little dance that keeps him roughly in one spot: party, wiggle, spin or steps (/dance off stops it)
   /wheels               the pins he expects, and whether two things share one; /wheels test turns each wheel on its own (manual 35)
+  /routines             things Bob does at set times: /routine add NAME at 07:30 weekdays do say good morning; music play (owner; manual 36)
+  /history [words]      what happened: routines, profile changes, devices, tablet PINs, owner commands, emergency stops (owner; manual 36)
   /record on [minutes]  keep pictures together with the steering, for a self-driving model (owner; anyone can /record off). manual 35
   /color follow COLOR   drive toward that colour until stopped (/color follow off, /stop, /estop); /color alone just looks
   /follow [seconds]     follow the nearest face (default 30 s); /follow off stops it
@@ -269,6 +274,10 @@ class Controller:
                 core = BleCore(cfg.ble, self, self.stream.devices, run_command=self.stream.run_command, label_of=self.stream.person_label)
                 self.ble = BleLink(core, cfg.robot_name())
         self.dancer = Dancer(cfg.dance, self.drive, sound=lambda n: self.background(self.audio.play, n)) if cfg.dance.enabled else None
+        self.history = history.History(BASE / "logs" / "history")
+        history.set_active(self.history)
+        self.routines = Routines(cfg.routines, BASE / "routines.json", run_command=lambda line: self.handle(line))
+        log.info("%s", self.routines.problem or self.routines.load())
         self.wheel_test = WheelTest(cfg, self.drive, say=lambda text: self.background(self.audio.say, text))
         self._last_manual = float("-inf")
         self.recorder = None
@@ -340,6 +349,8 @@ class Controller:
             steps.append(("music", self.music.start))
         if self.ble:
             steps.append(("Bluetooth control", self.ble.start))
+        if self.cfg.routines.enabled:
+            steps.append(("routines", self.routines.start))
         steps.append(("the microphone", self.listener.start))     # the heaviest (speech model, wake word): last
         if not self.cfg.startup.stagger:
             for _, fn in steps:
@@ -460,6 +471,7 @@ class Controller:
             return str(e)
         setattr(target, key, value)
         log.info("SET %s.%s: %s -> %s%s", section, key, current, value, " (once)" if once else "")
+        history.record("owner", f"/set {section}.{key}: {current} -> {value}" + (" (until restart)" if once else ""))
         if once:
             return f"{section}.{key}: {current} -> {value} (until Bob restarts)"
         try:
@@ -591,6 +603,45 @@ class Controller:
             if thing:
                 return name
         return "claude" if self.controls.auto or self.controls.busy else "other"
+
+    def routine_command(self, arg: str, by: str | None) -> str:
+        """/routines, /routine add ..., /routine on|off|test|run|delete NAME (manual 36). Owner only; nothing here moves Bob."""
+        r = self.routines
+        word, _, rest = arg.strip().partition(" ")
+        word = word.lower()
+        if not word:
+            return r.describe()
+        if word == "add":
+            try:
+                from routines import parse_add
+                saved = r.save(parse_add(rest), who=by or "console")
+            except ValueError as e:
+                return str(e)
+            return f"saved {saved.name}: {r.dry_run(saved)}"
+        if word not in ("on", "off", "test", "run", "delete") or not rest.strip():
+            return "usage: /routines | /routine add NAME at HH:MM [weekdays] do say hi; music play | /routine on|off|test|run|delete NAME"
+        found = r.find(rest)
+        if found is None:
+            return f"there is no routine called {rest.strip()} (/routines lists them)"
+        if word in ("on", "off"):
+            r.set_enabled(found.id, word == "on", who=by or "console")
+            return f"{found.name} is {word}" + (f": {r.dry_run(r.find(found.id))}" if word == "on" else "")
+        if word == "test":
+            return r.dry_run(found)
+        if word == "delete":
+            r.delete(found.id, who=by or "console")
+            return f"deleted {found.name}"
+        history.record("routine", f"{found.name} run by hand", by or "console")
+        return "\n".join(r.run(found, why="by hand"))
+
+    def history_command(self, arg: str) -> str:
+        """/history [words] [kind:tablet] [since:2d]: the activity history, newest first (manual 36)."""
+        words, kind, since = history.parse_query(arg, time.time())
+        rows = self.history.search(words, kind, since, limit=25)
+        if not rows:
+            return "nothing in the activity history matches" if arg.strip() else "the activity history is empty"
+        return "\n".join(history.describe(row) for row in reversed(rows)) + \
+            f"\n  (/history WORDS, kind:{'|'.join(history.KINDS)}, since:30m|2h|3d)"
 
     def wheels_command(self, words: list[str]) -> str:
         """/wheels: the pins he expects. /wheels test go: turn each wheel on its own, to check the wiring (manual 35). Moves him, so not for Claude."""
@@ -1147,6 +1198,7 @@ class Controller:
         self._staging_halt.set()
         self.follower.stop("shutting down")
         self.stop_color_follow("shutting down")
+        self.routines.stop()
         if self.recorder is not None:
             self.recorder.stop("Bob was shutting down")
             self.recorder.wait(2)
@@ -1221,6 +1273,7 @@ class Controller:
 
     # ---- overrides ------------------------------------------------------
     def estop(self, source: str = "console") -> None:
+        history.record("safety", f"emergency stop ({source})")
         self.follower.stop("emergency stop")
         self.stop_color_follow("emergency stop")
         self.drive.emergency_stop()
@@ -1288,7 +1341,25 @@ class Controller:
             self.drive.start(left, right, seconds, *extra)
         return f"manual move L={left:+.2f} R={right:+.2f}{f' strafe={strafe:+.2f}' if strafe else ''} {seconds:.1f}s"
 
+    # Commands worth a line in the activity history (only when they change something: not "/devices" alone, nor "show").
+    AUDITED = {"update", "shutdown", "pair", "devices", "pin", "pins", "nick", "nickname", "profile", "profiles", "minduty", "trim", "calibrate",
+               "record", "speed", "motion", "camera", "clear", "wheels", "face", "faces"}
+
     def handle(self, line: str, by: str | None = None, role: str = "owner") -> str | None:
+        text = line.strip()
+        cmd, _, arg = text[1:].partition(" ") if text.startswith("/") else ("", "", "")
+        cmd, arg = cmd.lower(), arg.strip()
+        try:
+            out = self._handle(line, by, role)
+        except ValueError:                                      # a word where a number was needed: say so, don't crash the caller
+            return f"/{cmd}: that needs a number there (/help shows how to use it)"
+        if cmd in self.AUDITED and (arg or cmd in ("clear", "pair")) and arg.lower() not in ("show", "status", "list") and \
+                not (out or "").lower().startswith(("usage", "only ", "/" + cmd + " isn't allowed")):
+            result = "" if cmd in ("pair", "nick", "nickname") else f" -> {' '.join(str(out or '').split())[:120]}"   # (never a pairing code)
+            history.record("owner", f"/{cmd} {arg}{result}", by or "console")
+        return out
+
+    def _handle(self, line: str, by: str | None = None, role: str = "owner") -> str | None:
         """Run one console line. `by` names the person when it came from the shared console or dashboard;
         `role` says what kind of user they are (owner, operator, viewer or dashboard)."""
         line = line.strip()
@@ -1348,6 +1419,14 @@ class Controller:
                 return self.pair_command(arg, by, role)
             case "nick" | "nickname" | "nicknames":
                 return self.nick_command(arg.split(None, 1), role)
+            case "routine" | "routines":
+                if role != "owner":
+                    return "only the owner can see and change routines"
+                return self.routine_command(arg, by)
+            case "history":
+                if role != "owner" or (by is not None and not profile.owner):
+                    return "only the owner can read the activity history"
+                return self.history_command(arg)
             case "pin" | "pins":
                 return self.pin_command(arg.split(None, 1), role)
             case "devices":
@@ -1664,7 +1743,12 @@ class Controller:
             case "talk":
                 return self.listener.ptt_toggle()
             case "speed":
-                self.drive.speed_cap = max(0.0, min(1.0, float(arg)))
+                if not arg:
+                    return f"speed cap {self.drive.speed_cap:.2f} (/speed 0-1 changes it)"
+                value = float(arg)
+                if not math.isfinite(value):                     # (NaN would otherwise come out of the clamp as full speed)
+                    raise ValueError(arg)
+                self.drive.speed_cap = max(0.0, min(1.0, value))
                 return f"speed cap {self.drive.speed_cap:.2f}"
             case "say":
                 if not arg:

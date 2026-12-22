@@ -72,6 +72,11 @@ def main() -> None:
     srv.controller = ctrl
     from profiles import Profiles
     ctrl.profiles = Profiles(base / "profiles.toml", "adam")          # the owner is adam: a device paired for adam is the owner
+    import history
+    from routines import Routines
+    ctrl.history = history.History(base / "history")
+    history.set_active(ctrl.history)
+    ctrl.routines = Routines(config.RoutinesConfig(timezone="America/Los_Angeles"), base / "routines.json", run_command=ctrl.handle)
     srv.start_identity = Identity("adam", lambda: ["sam"])
     srv.status = lambda: {"mode": "AUTO", "thinking": False, "camera": "on", "mic": "off", "muted": False, "cap": 0.8,
                           "cost": 0.1, "model": "sonnet-5-5", "effort": "low", "version": "test", "rooms": ["Kitchen"],

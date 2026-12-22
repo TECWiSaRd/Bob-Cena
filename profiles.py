@@ -51,7 +51,7 @@ ALIASES = {"stop": "estop", "h": "help", "?": "help", "whoami": "me", "hush": "p
            "tell": "ask", "colour": "color", "colors": "color", "colours": "color", "cam": "camera", "mic": "listen",
            "vault": "secrets", "bluetooth": "ble", "profiles": "profile", "cost": "usage",
            "faces": "face", "sensor": "range", "unmute": "mute", "exit": "quit", "nickname": "nick", "nicknames": "nick", "pins": "pin",
-           "home": "lights", "find": "follow", "wheels": "calibrate",              # the command and the feature it belongs to
+           "home": "lights", "find": "follow", "wheels": "calibrate", "routines": "routine",              # the command and the feature it belongs to
            "fwd": "drive", "back": "drive", "left": "drive", "right": "drive", "move": "drive", "strafe": "drive"}
 # Claude's tools that a profile can take away while he is answering that person (tool -> the word in `deny`).
 TOOL_FEATURE = {"drive": "drive", "set_wheels": "drive", "follow_person": "follow", "find_person": "follow", "music": "music",

@@ -27,6 +27,8 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlparse
 
+import history
+
 log = logging.getLogger("bob.alerts")
 
 ALL_KINDS = ("start", "restart", "stopped", "estop", "camera", "power", "update", "vitals")
@@ -159,6 +161,7 @@ class Alerts:
         if not force and now - self._last_sent.get(kind, -1e9) < self.cfg.cooldown_s:
             return False
         self._last_sent[kind] = now
+        history.record("alert", f"{kind}: {text}")
         try:
             self._queue.put_nowait((text, priority, kind))
         except queue.Full:

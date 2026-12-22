@@ -16,15 +16,19 @@ class ManageScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 3,
+      length: 5,
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Manage Bob'),
           bottom: const TabBar(
+            isScrollable: true,
+            tabAlignment: TabAlignment.start,
             tabs: [
               Tab(key: Key('tab-people'), text: 'People'),
               Tab(key: Key('tab-settings'), text: 'Settings'),
               Tab(key: Key('tab-devices'), text: 'Devices'),
+              Tab(key: Key('tab-routines'), text: 'Routines'),
+              Tab(key: Key('tab-history'), text: 'History'),
             ],
           ),
         ),
@@ -34,6 +38,8 @@ class ManageScreen extends StatelessWidget {
             PeopleTab(api: api),
             SettingsTab(api: api),
             DevicesTab(api: api),
+            RoutinesTab(api: api),
+            HistoryTab(api: api),
           ],
         ),
       ),
@@ -1025,6 +1031,625 @@ class _DevicesTabState extends State<DevicesTab> {
           style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
         ),
       ],
+    );
+  }
+}
+
+// ======================================================================================================================
+// Routines
+// ======================================================================================================================
+const _days = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+const _dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+/// "2026-12-22T07:30-08:00" as "Tue 07:30".
+String nextLabel(Object? iso) {
+  final t = DateTime.tryParse('${iso ?? ''}');
+  if (t == null) return 'off';
+  final text = '$iso';
+  final clock = text.length >= 16 ? text.substring(11, 16) : '';
+  // the weekday of the date as written (Bob's time zone), not of this device's
+  final day = DateTime.utc(
+    int.parse(text.substring(0, 4)),
+    int.parse(text.substring(5, 7)),
+    int.parse(text.substring(8, 10)),
+  ).weekday;
+  return 'next ${_dayNames[day - 1]} $clock';
+}
+
+class RoutinesTab extends StatefulWidget {
+  const RoutinesTab({super.key, required this.api});
+  final ManageApi api;
+
+  @override
+  State<RoutinesTab> createState() => _RoutinesTabState();
+}
+
+class _RoutinesTabState extends State<RoutinesTab> {
+  Map<String, dynamic>? _data;
+  Object? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() => _error = null);
+    try {
+      final data = await widget.api.adminRoutines();
+      if (mounted) setState(() => _data = data);
+    } catch (e) {
+      if (mounted) setState(() => _error = explain(context, e));
+    }
+  }
+
+  Future<void> _edit(Map<String, dynamic>? routine) async {
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => RoutineEditor(
+          api: widget.api,
+          routine: routine,
+          actions: Map<String, dynamic>.from(
+            (_data?['actions'] as Map?) ?? const {},
+          ),
+          timezone: '${_data?['timezone'] ?? ''}',
+        ),
+      ),
+    );
+    if (changed == true && mounted) await _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final data = _data;
+    if (data == null) return _loading(_error, _load);
+    final scheme = Theme.of(context).colorScheme;
+    final routines = [
+      for (final r in (data['routines'] as List)) Map<String, dynamic>.from(r),
+    ];
+    final problem = '${data['problem'] ?? ''}';
+    return ListView(
+      key: const Key('routines-list'),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 48),
+      children: [
+        if (problem.isNotEmpty)
+          Card(
+            color: scheme.errorContainer,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Text(
+                problem,
+                style: TextStyle(color: scheme.onErrorContainer),
+              ),
+            ),
+          ),
+        if (routines.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Text(
+              'No routines yet. A routine is something Bob does by himself at '
+              'a set time, like saying good morning and starting the music.',
+            ),
+          ),
+        for (final r in routines)
+          ListTile(
+            key: Key('routine-${r['id']}'),
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.schedule),
+            title: Text('${r['name']}'),
+            subtitle: Text(
+              '${r['summary']}\n'
+              '${r['enabled'] == true ? nextLabel(r['next']) : 'off'}',
+            ),
+            isThreeLine: true,
+            trailing: Switch(
+              key: Key('routine-on-${r['id']}'),
+              value: r['enabled'] == true,
+              onChanged: (v) async {
+                await attempt(
+                  context,
+                  () => widget.api.routineOp({
+                    'op': 'enable',
+                    'id': r['id'],
+                    'on': v,
+                  }),
+                );
+                if (mounted) await _load();
+              },
+            ),
+            onTap: () => _edit(r),
+          ),
+        const SizedBox(height: 8),
+        FilledButton.tonalIcon(
+          key: const Key('add-routine'),
+          onPressed: () => _edit(null),
+          icon: const Icon(Icons.add_alarm),
+          label: const Text('Add a routine'),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          'Times are in ${data['timezone']}. Routines only do safe things: talk, '
+          'music, sleep mode, pause, his goal and the lights. They never move '
+          'him. One that Bob misses (switched off, restarting) is skipped, not '
+          'run late.',
+          style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+        ),
+      ],
+    );
+  }
+}
+
+/// Make or change one routine. Pops true when something changed on Bob.
+class RoutineEditor extends StatefulWidget {
+  const RoutineEditor({
+    super.key,
+    required this.api,
+    required this.routine,
+    required this.actions,
+    required this.timezone,
+  });
+  final ManageApi api;
+  final Map<String, dynamic>? routine;
+  final Map<String, dynamic> actions; // do -> {label, needs}
+  final String timezone;
+
+  @override
+  State<RoutineEditor> createState() => _RoutineEditorState();
+}
+
+class _Step {
+  _Step(this.doing, {String? text, this.arg})
+    : text = TextEditingController(text: text ?? '');
+  String doing;
+  String? arg;
+  final TextEditingController text;
+}
+
+class _RoutineEditorState extends State<RoutineEditor> {
+  late final _name = TextEditingController(
+    text: '${widget.routine?['name'] ?? ''}',
+  );
+  late String _at = '${widget.routine?['at'] ?? '07:30'}';
+  late final Set<String> _on = {
+    for (final d in (widget.routine?['days'] as List?) ?? _days) '$d',
+  };
+  late final List<_Step> _steps = [
+    for (final a in (widget.routine?['actions'] as List?) ?? const [])
+      _Step(
+        '${a['do']}',
+        text: a['text']?.toString(),
+        arg: a['arg']?.toString(),
+      ),
+  ];
+  bool _changed = false;
+  String? _problem;
+
+  bool get _isNew => widget.routine == null;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_steps.isEmpty) _steps.add(_Step('say'));
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    for (final s in _steps) {
+      s.text.dispose();
+    }
+    super.dispose();
+  }
+
+  List<String>? _choices(String doing) {
+    final needs = (widget.actions[doing] as Map?)?['needs'];
+    return needs is List ? [for (final c in needs) '$c'] : null;
+  }
+
+  bool _wantsText(String doing) =>
+      (widget.actions[doing] as Map?)?['needs'] == 'text';
+
+  Map<String, dynamic> _routine() => {
+    if (!_isNew) 'id': widget.routine!['id'],
+    'name': _name.text,
+    'at': _at,
+    'days': [
+      for (final d in _days)
+        if (_on.contains(d)) d,
+    ],
+    'enabled': widget.routine?['enabled'] ?? true,
+    'actions': [
+      for (final s in _steps)
+        {
+          'do': s.doing,
+          if (_wantsText(s.doing)) 'text': s.text.text,
+          if (_choices(s.doing) != null)
+            'arg': s.arg ?? _choices(s.doing)!.first,
+        },
+    ],
+  };
+
+  Future<void> _save() async {
+    try {
+      await widget.api.routineOp({'op': 'save', 'routine': _routine()});
+      if (mounted) Navigator.pop(context, true);
+    } catch (e) {
+      setState(() => _problem = explain(context, e));
+    }
+  }
+
+  Future<void> _other(String op, {bool ask = false}) async {
+    if (ask &&
+        !await confirm(
+          context,
+          op == 'delete'
+              ? 'Delete ${widget.routine!['name']}?'
+              : 'Run ${widget.routine!['name']} now?',
+          op == 'delete'
+              ? 'It stops happening for good.'
+              : 'Bob does it straight away, for real.',
+          yes: op == 'delete' ? 'Delete' : 'Run it',
+        )) {
+      return;
+    }
+    if (!mounted) return;
+    final out = await attempt(
+      context,
+      () => widget.api.routineOp({'op': op, 'id': widget.routine!['id']}),
+    );
+    if (out == null || !mounted) return;
+    if (op == 'delete') {
+      Navigator.pop(context, true);
+      return;
+    }
+    _changed = true;
+    await showDialog<void>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(op == 'test' ? 'What it would do' : 'Done'),
+        content: Text(out, key: const Key('routine-output')),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped) Navigator.pop(context, _changed);
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(_isNew ? 'New routine' : '${widget.routine!['name']}'),
+          actions: [
+            TextButton(
+              key: const Key('routine-save'),
+              onPressed: _save,
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+        bottomNavigationBar: const EstopBar(),
+        body: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 48),
+          children: [
+            if (_problem != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  _problem!,
+                  key: const Key('routine-problem'),
+                  style: TextStyle(color: scheme.error),
+                ),
+              ),
+            TextField(
+              key: const Key('routine-name'),
+              controller: _name,
+              maxLength: 40,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: const InputDecoration(labelText: 'Name'),
+            ),
+            ListTile(
+              key: const Key('routine-time'),
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.schedule),
+              title: Text(
+                _at,
+                style: const TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              subtitle: Text('in ${widget.timezone}'),
+              trailing: const Icon(Icons.edit_outlined),
+              onTap: () async {
+                final parts = _at.split(':').map(int.parse).toList();
+                final t = await showTimePicker(
+                  context: context,
+                  initialTime: TimeOfDay(hour: parts[0], minute: parts[1]),
+                );
+                if (t != null) {
+                  setState(
+                    () => _at =
+                        '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}',
+                  );
+                }
+              },
+            ),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (var i = 0; i < 7; i++)
+                  FilterChip(
+                    key: Key('day-${_days[i]}'),
+                    label: Text(_dayNames[i]),
+                    selected: _on.contains(_days[i]),
+                    onSelected: (v) => setState(
+                      () => v ? _on.add(_days[i]) : _on.remove(_days[i]),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Text('He will', style: Theme.of(context).textTheme.titleSmall),
+            for (var i = 0; i < _steps.length; i++)
+              Padding(
+                key: Key('step-$i'),
+                padding: const EdgeInsets.only(top: 8),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(
+                      width: 150,
+                      child: DropdownButtonFormField<String>(
+                        key: Key('step-do-$i'),
+                        initialValue: _steps[i].doing,
+                        isExpanded: true,
+                        items: [
+                          for (final e in widget.actions.entries)
+                            DropdownMenuItem(
+                              value: e.key,
+                              child: Text('${(e.value as Map)['label']}'),
+                            ),
+                        ],
+                        onChanged: (v) => setState(() {
+                          _steps[i].doing = v ?? 'say';
+                          _steps[i].arg = null;
+                        }),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _wantsText(_steps[i].doing)
+                          ? TextField(
+                              key: Key('step-text-$i'),
+                              controller: _steps[i].text,
+                              maxLength: 200,
+                              decoration: InputDecoration(
+                                hintText: _steps[i].doing == 'say'
+                                    ? 'Good morning!'
+                                    : 'Tidy up the living room',
+                              ),
+                            )
+                          : _choices(_steps[i].doing) != null
+                          ? DropdownButtonFormField<String>(
+                              key: Key('step-arg-$i'),
+                              initialValue:
+                                  _steps[i].arg ??
+                                  _choices(_steps[i].doing)!.first,
+                              items: [
+                                for (final c in _choices(_steps[i].doing)!)
+                                  DropdownMenuItem(value: c, child: Text(c)),
+                              ],
+                              onChanged: (v) =>
+                                  setState(() => _steps[i].arg = v),
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                    IconButton(
+                      key: Key('step-remove-$i'),
+                      tooltip: 'Remove',
+                      onPressed: _steps.length > 1
+                          ? () => setState(() => _steps.removeAt(i))
+                          : null,
+                      icon: const Icon(Icons.close),
+                    ),
+                  ],
+                ),
+              ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                key: const Key('add-step'),
+                onPressed: _steps.length < 8
+                    ? () => setState(() => _steps.add(_Step('say')))
+                    : null,
+                icon: const Icon(Icons.add),
+                label: const Text('Then also...'),
+              ),
+            ),
+            if (!_isNew) ...[
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    key: const Key('routine-test'),
+                    onPressed: () => _other('test'),
+                    icon: const Icon(Icons.visibility_outlined),
+                    label: const Text('What would it do?'),
+                  ),
+                  OutlinedButton.icon(
+                    key: const Key('routine-run'),
+                    onPressed: () => _other('run', ask: true),
+                    icon: const Icon(Icons.play_arrow),
+                    label: const Text('Run it now'),
+                  ),
+                  OutlinedButton.icon(
+                    key: const Key('routine-delete'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: scheme.error,
+                    ),
+                    onPressed: () => _other('delete', ask: true),
+                    icon: const Icon(Icons.delete_outline),
+                    label: const Text('Delete'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '"What would it do?" only shows it: nothing happens. Save '
+                'first if you changed something.',
+                style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ======================================================================================================================
+// History
+// ======================================================================================================================
+const _kindIcons = {
+  'routine': Icons.schedule,
+  'profile': Icons.people_outline,
+  'device': Icons.smartphone,
+  'tablet': Icons.tablet_mac,
+  'owner': Icons.admin_panel_settings_outlined,
+  'alert': Icons.notifications_outlined,
+  'safety': Icons.front_hand,
+};
+
+class HistoryTab extends StatefulWidget {
+  const HistoryTab({super.key, required this.api});
+  final ManageApi api;
+
+  @override
+  State<HistoryTab> createState() => _HistoryTabState();
+}
+
+class _HistoryTabState extends State<HistoryTab> {
+  final _words = TextEditingController();
+  String? _kind;
+  Map<String, dynamic>? _data;
+  Object? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _words.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    setState(() => _error = null);
+    try {
+      final data = await widget.api.adminHistory(
+        words: _words.text,
+        kind: _kind,
+      );
+      if (mounted) setState(() => _data = data);
+    } catch (e) {
+      if (mounted) setState(() => _error = explain(context, e));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final data = _data;
+    if (data == null) return _loading(_error, _load);
+    final scheme = Theme.of(context).colorScheme;
+    final rows = [
+      for (final r in (data['rows'] as List)) Map<String, dynamic>.from(r),
+    ];
+    final kinds = Map<String, dynamic>.from((data['kinds'] as Map?) ?? {});
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: ListView(
+        key: const Key('history-list'),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 48),
+        children: [
+          TextField(
+            key: const Key('history-search'),
+            controller: _words,
+            textInputAction: TextInputAction.search,
+            onSubmitted: (_) => _load(),
+            decoration: InputDecoration(
+              prefixIcon: const Icon(Icons.search),
+              hintText: 'Search: a name, a device, a word',
+              suffixIcon: IconButton(
+                onPressed: _load,
+                icon: const Icon(Icons.arrow_forward),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              ChoiceChip(
+                label: const Text('Everything'),
+                selected: _kind == null,
+                onSelected: (_) {
+                  setState(() => _kind = null);
+                  _load();
+                },
+              ),
+              for (final e in kinds.entries)
+                ChoiceChip(
+                  key: Key('kind-${e.key}'),
+                  avatar: Icon(_kindIcons[e.key] ?? Icons.circle, size: 16),
+                  label: Text('${e.value}'),
+                  selected: _kind == e.key,
+                  onSelected: (_) {
+                    setState(() => _kind = e.key);
+                    _load();
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (rows.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 16),
+              child: Text('Nothing here yet.'),
+            ),
+          for (final r in rows)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              leading: Icon(
+                _kindIcons[r['kind']] ?? Icons.circle,
+                color: r['kind'] == 'safety' ? scheme.error : null,
+              ),
+              title: Text('${r['text']}'),
+              subtitle: Text(
+                '${'${r['t'] ?? ''}'.replaceFirst('T', ' ')}'
+                '${r['who'] != null ? ' · ${r['who']}' : ''}',
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

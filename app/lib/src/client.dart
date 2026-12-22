@@ -41,6 +41,15 @@ abstract class ManageApi {
 
   /// A pairing code for [person] (or yours), or for a shared tablet. Returns Bob's text, which contains the code.
   Future<String> adminPair({String? person, bool shared = false});
+
+  /// {routines: [{id, name, at, days, actions, enabled, next, summary}], actions: {do: {label, needs}}, timezone, problem}
+  Future<Map<String, dynamic>> adminRoutines();
+
+  /// {op: save|delete|enable|test|run, routine | id, on}: returns Bob's answer (a dry run's commands, what ran...).
+  Future<String> routineOp(Map<String, dynamic> body);
+
+  /// The activity history, newest first: {rows: [{t, kind, text, who}], kinds: {kind: what it means}}.
+  Future<Map<String, dynamic>> adminHistory({String words = '', String? kind});
 }
 
 /// Talks to one Bob over HTTPS, accepting only the certificate it was paired with.
@@ -112,8 +121,16 @@ class BobClient implements ManageApi {
     return c;
   }
 
-  Uri _uri(String path) =>
-      Uri(scheme: 'https', host: host, port: port, path: path);
+  Uri _uri(String path) {
+    final asked = Uri.parse(path); // a path may carry a query (?q=...)
+    return Uri(
+      scheme: 'https',
+      host: host,
+      port: port,
+      path: asked.path,
+      query: asked.hasQuery ? asked.query : null,
+    );
+  }
 
   Future<Map<String, dynamic>> _json(
     String method,
@@ -285,6 +302,32 @@ class BobClient implements ManageApi {
               ))['output'] ??
               '')
           .toString();
+
+  @override
+  Future<Map<String, dynamic>> adminRoutines() =>
+      _json('GET', '/api/v1/admin/routines');
+
+  @override
+  Future<String> routineOp(Map<String, dynamic> body) async =>
+      ((await _json('POST', '/api/v1/admin/routines', body: body))['output'] ??
+              '')
+          .toString();
+
+  @override
+  Future<Map<String, dynamic>> adminHistory({
+    String words = '',
+    String? kind,
+  }) => _json(
+    'GET',
+    Uri(
+      path: '/api/v1/admin/history',
+      queryParameters: {
+        if (words.trim().isNotEmpty) 'q': words.trim(),
+        'kind': ?kind,
+        'limit': '200',
+      },
+    ).toString(),
+  );
 
   /// The people on the lock screen with the nicknames they chose: {"people": [...], "nicknames": {"Kai": "Dino Boy"}}.
   Future<Map<String, dynamic>> peopleInfo() => _json('GET', '/api/v1/people');

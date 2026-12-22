@@ -375,6 +375,12 @@ class RecordConfig:
 
 
 @dataclass
+class RoutinesConfig:
+    enabled: bool = True         # run the routines you set up (/routine add, or Manage Bob in the app; manual 36). None until you add one
+    timezone: str = ""           # e.g. "America/Los_Angeles"; empty = the Pi's own time zone
+
+
+@dataclass
 class FacesConfig:
     enabled: bool = False        # recognise people who asked to be remembered (manual 26). Off until you turn it on
     match_threshold: float = 0.40   # how alike two faces must be to count as the same person (SFace's own default is 0.363)
@@ -413,6 +419,7 @@ class Config:
     colors: ColorsConfig = field(default_factory=ColorsConfig)
     dance: DanceConfig = field(default_factory=DanceConfig)
     record: RecordConfig = field(default_factory=RecordConfig)
+    routines: RoutinesConfig = field(default_factory=RoutinesConfig)
     ble: BleConfig = field(default_factory=BleConfig)
     brain: BrainConfig = field(default_factory=BrainConfig)
 

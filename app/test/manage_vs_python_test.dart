@@ -147,4 +147,45 @@ void main() {
     final handled = (await py.ask('handled'))['handled'] as List;
     expect(handled.last, ["/devices share Sam's phone on", null]);
   });
+
+  test('routines and history through the real server', () async {
+    final doc = await owner.adminRoutines();
+    expect(doc['routines'], isEmpty);
+    expect(
+      (doc['actions'] as Map).keys,
+      containsAll(['say', 'music', 'sleep']),
+    );
+    await owner.routineOp({
+      'op': 'save',
+      'routine': {
+        'name': 'Good morning',
+        'at': '07:30',
+        'days': ['mon'],
+        'actions': [
+          {'do': 'say', 'text': 'hi'},
+        ],
+      },
+    });
+    final after = await owner.adminRoutines();
+    expect(
+      ((after['routines'] as List).single as Map)['summary'],
+      '07:30 mon: say hi',
+    );
+    expect(
+      await owner.routineOp({'op': 'test', 'id': 'good-morning'}),
+      contains('/say hi'),
+    );
+    final hist = await owner.adminHistory(
+      words: 'Good morning',
+      kind: 'routine',
+    );
+    expect(
+      ((hist['rows'] as List).first as Map)['text'],
+      contains('saved Good morning'),
+    );
+    await expectLater(
+      friend.adminHistory(),
+      throwsA(isA<BobApiException>().having((e) => e.status, 'status', 403)),
+    );
+  });
 }

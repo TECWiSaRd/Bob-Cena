@@ -494,6 +494,9 @@ class Drive:
         """Run the wheels for up to `seconds` without blocking. False if E-stopped. `strafe` (+ = right) needs mecanum wheels."""
         if self.estop.is_set() or self._closed:
             return False
+        if not all(math.isfinite(v) for v in (left, right, strafe, seconds)):
+            self.stop_reason = "that move wasn't made of ordinary numbers"         # NaN would come out of every clamp as full speed
+            return False
         seconds = clamp(seconds, 0.0, self.cfg.max_move_seconds)
         forward = left + right > 0.05
         with self._lock:
@@ -523,7 +526,7 @@ class Drive:
     def start_one(self, name: str, value: float, seconds: float) -> bool:
         """Turn ONE motor on its own, for checking the wiring (wheelcheck.py): a channel name from Tb6612.CHANNELS, or "left"/"right" for servos.
         The same limits as any move: speed cap, emergency stop, the longest move, and the distance sensor when going forward."""
-        if self.estop.is_set() or self._closed:
+        if self.estop.is_set() or self._closed or not (math.isfinite(value) and math.isfinite(seconds)):
             return False
         seconds = clamp(seconds, 0.0, self.cfg.max_move_seconds)
         with self._lock:

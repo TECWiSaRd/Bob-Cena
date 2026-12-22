@@ -97,6 +97,7 @@ class AppState extends ChangeNotifier {
     'home': 'lights',
     'find': 'follow',
     'wheels': 'calibrate',
+    'routines': 'routine',
     'fwd': 'drive',
     'back': 'drive',
     'left': 'drive',

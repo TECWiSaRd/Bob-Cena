@@ -110,7 +110,7 @@ class WhatTheyMayDo(Case):
         # Found in review: denying "face" left /faces working. Read the names from bob.py itself, so a new one can't be forgotten.
         import re
         src = (Path(__file__).resolve().parent.parent / "bob.py").read_text()
-        body = src[src.index("    def handle(self"):]
+        body = src[src.index("    def _handle(self"):]
         body = body[:body.index("\n    def ", 10)]
         groups = [re.findall(r'"([^"]+)"', m) for m in re.findall(r"^ {12}case ([^:]+):", body, re.M)]
         self.assertGreater(len(groups), 50)

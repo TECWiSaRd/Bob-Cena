@@ -23,6 +23,7 @@ import threading
 import time
 from pathlib import Path
 
+import history
 from identity import Identity, IdentityError, Principal
 
 log = logging.getLogger("bob.appapi")
@@ -306,6 +307,7 @@ class Pairing:
                                          f"for an invite made for that name: /pair {person.display}")
             by = self._codes.pop(match)["by"]               # single use
         ident, token = self.devices.add(device, by, person, shared=shared)
+        history.record("device", f"paired {ident} for {'everyone (shared tablet)' if shared else person.label if person else 'nobody in particular'}", by)
         log.info("Device paired: %s for %s (code from %s)", ident,
                  "everyone (shared tablet)" if shared else person.label if person else "nobody in particular", by)
         reply = {"token": token, "device": ident, "name": self.robot, "fingerprint": self.fingerprint,
@@ -387,9 +389,10 @@ def _is_owner(c, label: str | None, is_device: bool, who: str, server=None) -> b
     return bool(profiles.for_request(f"app:{label}" if is_device else str(who), "dashboard").owner)
 
 
-def _admin(h, server, c, path: str, method: str, label: str | None, is_device: bool, who: str):
+def _admin(h, server, c, path: str, method: str, label: str | None, is_device: bool, who: str, query=None):
     """The app's Manage Bob: profiles, live settings, devices and PINs. Owner only (checked here, every time); each change goes through
     the same code the console commands use, so the same rules and limits apply. Claude has no way to reach any of this."""
+    query = query or {}
     body = _read_json(h, ADMIN_MAX_BODY) if method == "POST" else {}      # (read first, or an unread body spoils the next request)
     if body is None:
         return None
@@ -410,6 +413,7 @@ def _admin(h, server, c, path: str, method: str, label: str | None, is_device: b
             log.error("couldn't write profiles.toml: %s", e)
             return h._json({"error": "Bob couldn't write profiles.toml (see his log); nothing changed"}, 500)
         log.info("ADMIN %s saved profiles.toml: %s", label, message)
+        history.record("profile", f"profiles saved in the app: {message}", label)
         return h._json({"ok": True, "message": message})
     if path == "/admin/settings" and method == "GET":
         import config
@@ -427,6 +431,46 @@ def _admin(h, server, c, path: str, method: str, label: str | None, is_device: b
         output = c.set_command(f"{key} {value}", "owner")
         log.info("ADMIN %s: %s", label, output)
         return h._json({"ok": True, "output": output})
+    if path == "/admin/routines" and method == "GET":
+        r = c.routines
+        from routines import ACTIONS
+        rows = [{**x.as_dict(), "next": (n.isoformat(timespec="minutes") if (n := r.next_time(x)) and x.enabled else None), "summary": r.summary(x)}
+                for x in r.items]
+        return h._json({"routines": rows, "actions": {k: {"label": v[0], "needs": v[1]} for k, v in ACTIONS.items()},
+                        "timezone": getattr(r.tz, "key", None) or str(r.tz), "problem": r.problem, "enabled": r.cfg.enabled})
+    if path == "/admin/routines" and method == "POST":
+        r, op = c.routines, str(body.get("op", ""))
+        found = r.find(str(body.get("id", ""))) if op in ("delete", "enable", "test", "run") else None
+        if op in ("delete", "enable", "test", "run") and found is None:
+            return h._json({"error": "there is no such routine"}, 404)
+        try:
+            if op == "save":
+                saved = r.save(body.get("routine"), who=label)
+                return h._json({"ok": True, "output": f"saved {saved.name}", "id": saved.id})
+            if op == "delete":
+                r.delete(found.id, who=label)
+                return h._json({"ok": True, "output": f"deleted {found.name}"})
+            if op == "enable":
+                r.set_enabled(found.id, bool(body.get("on")), who=label)
+                return h._json({"ok": True, "output": f"{found.name} is {'on' if body.get('on') else 'off'}"})
+            if op == "test":
+                return h._json({"ok": True, "output": r.dry_run(found)})
+            if op == "run":
+                history.record("routine", f"{found.name} run by hand", label)
+                return h._json({"ok": True, "output": "\n".join(r.run(found, why="by hand"))})
+        except ValueError as e:
+            return h._json({"error": str(e)}, 400)
+        return h._json({"error": "unknown operation"}, 400)
+    if path == "/admin/history" and method == "GET":
+        import time as _time
+        words, kind, since = history.parse_query(" ".join(query.get("q", [""])), _time.time())
+        kind = query.get("kind", [kind])[0] or None
+        try:
+            limit = max(1, min(500, int(query.get("limit", ["100"])[0])))
+        except ValueError:
+            limit = 100
+        rows = c.history.search(words, kind if kind in history.KINDS else None, since, limit) if getattr(c, "history", None) else []
+        return h._json({"rows": rows, "kinds": history.KINDS})
     if path == "/admin/devices" and method == "GET":
         return h._json({"devices": server.devices.listing(), "pins": server.pins.people(), "lock_after": int(server.sessions.idle)})
     if path == "/admin/devices" and method == "POST":
@@ -490,10 +534,13 @@ def _switch(h, server, who: str, shared: bool):
     display = server.pins.display(person)
     if display is None or not server.pins.check(person, pin):
         server.lockout.failed(ip)
+        if display is not None and server.pins.locked_for(person) > 0:
+            history.record("tablet", f"too many wrong PINs for {display} on {who}: locked out for 5 minutes")
         log.info("Shared tablet %s: wrong PIN for %s", who, person or "?")
         return h._json({"error": "that PIN isn't right"}, 403)
     token = server.sessions.open(who, display)
     log.info("Shared tablet %s: %s switched in", who, display)
+    history.record("tablet", f"{display} switched in on {who}")
     return h._json({"session": token, "person": display, "lock_after": int(server.sessions.idle)})
 
 
@@ -506,6 +553,7 @@ def _set_nickname(h, server, person: str | None):
         return h._json({"error": "only a paired device that belongs to someone can set a nickname"}, 403)
     nick = server.nicknames.set(person, str(body.get("nickname", "")))
     log.info("Nickname for %s: %s", person, repr(nick) if nick else "cleared")
+    history.record("device", f"{person} is shown as {nick}" if nick else f"{person} cleared their nickname")
     return h._json({"ok": True, "person": person, "nickname": nick or None})
 
 
@@ -527,6 +575,7 @@ def _set_pin(h, server, person: str | None):
     except ValueError as e:
         return h._json({"error": str(e)}, 400)
     log.info("PIN set for %s (shared tablets)", person)
+    history.record("tablet", f"{person} set their tablet PIN")
     return h._json({"ok": True, "person": person})
 
 
@@ -588,7 +637,7 @@ def handle_v1(h, server, method: str, url, query) -> None:
             reply.update(shared=True, locked=label is None, lock_after=int(server.sessions.idle))
         return h._json(reply)
     if path.startswith("/admin/"):
-        return _admin(h, server, c, path, method, label, is_device, who)
+        return _admin(h, server, c, path, method, label, is_device, who, query or {})
     if path == "/people" and method == "GET":
         names = server.pins.people()
         nicks = {n: server.nicknames.get(n) for n in names if server.nicknames.get(n)}

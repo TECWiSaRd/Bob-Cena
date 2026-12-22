@@ -108,6 +108,88 @@ class FakeBob implements ManageApi {
     return 'done';
   }
 
+  List<Map<String, dynamic>> routines = [
+    {
+      'id': 'good-morning',
+      'name': 'Good morning',
+      'at': '07:30',
+      'days': ['mon', 'tue', 'wed', 'thu', 'fri'],
+      'actions': [
+        {'do': 'say', 'text': 'Good morning'},
+        {'do': 'music', 'arg': 'play'},
+      ],
+      'enabled': true,
+      'next': '2026-12-22T07:30-08:00',
+      'summary': '07:30 weekdays: say Good morning; music play',
+    },
+  ];
+  final routineCalls = <Map<String, dynamic>>[];
+  String? historyAsked;
+
+  @override
+  Future<Map<String, dynamic>> adminRoutines() async => {
+    'routines': routines,
+    'actions': {
+      'say': {'label': 'Say something', 'needs': 'text'},
+      'music': {
+        'label': 'Music',
+        'needs': ['play', 'pause', 'next', 'previous'],
+      },
+      'pause': {'label': 'Pause the AI', 'needs': null},
+    },
+    'timezone': 'America/Los_Angeles',
+    'problem': '',
+  };
+
+  @override
+  Future<String> routineOp(Map<String, dynamic> body) async {
+    routineCalls.add(body);
+    if (body['op'] == 'save' && (body['routine']['name'] as String).isEmpty) {
+      throw BobApiException(400, 'give the routine a name (up to 40 letters)');
+    }
+    if (body['op'] == 'test') return '/say Good morning | /music play';
+    return 'done';
+  }
+
+  @override
+  Future<Map<String, dynamic>> adminHistory({
+    String words = '',
+    String? kind,
+  }) async {
+    historyAsked = '$words|$kind';
+    final rows = [
+      {
+        't': '2026-12-21T08:00:00',
+        'kind': 'safety',
+        'text': 'emergency stop (app:Kai)',
+      },
+      {
+        't': '2026-12-21T07:30:00',
+        'kind': 'routine',
+        'text': 'ran Good morning (on time)',
+      },
+      {
+        't': '2026-12-21T07:00:00',
+        'kind': 'owner',
+        'text': '/speed 0.5',
+        'who': 'adam',
+      },
+    ];
+    return {
+      'rows': [
+        for (final r in rows)
+          if ((kind == null || r['kind'] == kind) &&
+              '${r['text']}'.toLowerCase().contains(words.toLowerCase()))
+            r,
+      ],
+      'kinds': {
+        'routine': 'routines',
+        'owner': 'owner commands',
+        'safety': 'emergency stops',
+      },
+    };
+  }
+
   @override
   Future<String> adminPair({String? person, bool shared = false}) async {
     ops.add(shared ? 'pair shared' : 'pair $person');
@@ -506,6 +588,129 @@ void main() {
     await t.pumpAndSettle();
     expect(s.locked, isTrue);
     s.client = null;
+  });
+
+  testWidgets('routines are listed with when they run next', (t) async {
+    await open(t);
+    await t.tap(find.byKey(const Key('tab-routines')));
+    await t.pumpAndSettle();
+    expect(find.text('Good morning'), findsOneWidget);
+    expect(
+      find.text('07:30 weekdays: say Good morning; music play\nnext Tue 07:30'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('America/Los_Angeles'), findsOneWidget);
+  });
+
+  testWidgets('switching one off, and a dry run that runs nothing', (t) async {
+    final bob = await open(t);
+    await t.tap(find.byKey(const Key('tab-routines')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('routine-on-good-morning')));
+    await t.pumpAndSettle();
+    expect(bob.routineCalls.single, {
+      'op': 'enable',
+      'id': 'good-morning',
+      'on': false,
+    });
+    await t.tap(find.byKey(const Key('routine-good-morning')));
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.byKey(const Key('routine-test')));
+    await t.tap(find.byKey(const Key('routine-test')));
+    await t.pumpAndSettle();
+    expect(find.text('/say Good morning | /music play'), findsOneWidget);
+    expect(bob.routineCalls.last['op'], 'test');
+  });
+
+  testWidgets('making a new routine sends exactly what was chosen', (t) async {
+    final bob = await open(t);
+    await t.tap(find.byKey(const Key('tab-routines')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('add-routine')));
+    await t.pumpAndSettle();
+    await t.enterText(find.byKey(const Key('routine-name')), 'Bedtime');
+    for (final d in ['sat', 'sun']) {
+      await t.tap(find.byKey(Key('day-$d'))); // off at the weekend
+    }
+    await t.enterText(find.byKey(const Key('step-text-0')), 'Good night');
+    await t.tap(find.byKey(const Key('add-step')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('step-do-1')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Music').last);
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('routine-save')));
+    await t.pumpAndSettle();
+    final sent = bob.routineCalls.single;
+    expect(sent['op'], 'save');
+    expect(sent['routine'], {
+      'name': 'Bedtime',
+      'at': '07:30',
+      'days': ['mon', 'tue', 'wed', 'thu', 'fri'],
+      'enabled': true,
+      'actions': [
+        {'do': 'say', 'text': 'Good night'},
+        {'do': 'music', 'arg': 'play'},
+      ],
+    });
+    expect(
+      find.byKey(const Key('routine-save')),
+      findsNothing,
+    ); // back at the list
+  });
+
+  testWidgets("Bob's refusal is shown and nothing is lost", (t) async {
+    await open(t);
+    await t.tap(find.byKey(const Key('tab-routines')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('add-routine')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('routine-save')));
+    await t.pumpAndSettle();
+    expect(
+      find.text('give the routine a name (up to 40 letters)'),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('routine-name')), findsOneWidget);
+  });
+
+  testWidgets('running one by hand and deleting one ask first', (t) async {
+    final bob = await open(t);
+    await t.tap(find.byKey(const Key('tab-routines')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('routine-good-morning')));
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.byKey(const Key('routine-run')));
+    await t.tap(find.byKey(const Key('routine-run')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Cancel'));
+    await t.pumpAndSettle();
+    expect(bob.routineCalls, isEmpty);
+    await t.tap(find.byKey(const Key('routine-delete')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('confirm-yes')));
+    await t.pumpAndSettle();
+    expect(bob.routineCalls.single, {'op': 'delete', 'id': 'good-morning'});
+  });
+
+  testWidgets('history can be searched and narrowed', (t) async {
+    final bob = await open(t);
+    await t.tap(find.byKey(const Key('tab-history')));
+    await t.pumpAndSettle();
+    expect(find.text('emergency stop (app:Kai)'), findsOneWidget);
+    expect(find.text('2026-12-21 07:00:00 · adam'), findsOneWidget);
+    await t.tap(find.byKey(const Key('kind-routine')));
+    await t.pumpAndSettle();
+    expect(bob.historyAsked, '|routine');
+    expect(find.text('emergency stop (app:Kai)'), findsNothing);
+    expect(find.text('ran Good morning (on time)'), findsOneWidget);
+    await t.enterText(
+      find.byKey(const Key('history-search')),
+      'nothing like this',
+    );
+    await t.testTextInput.receiveAction(TextInputAction.search);
+    await t.pumpAndSettle();
+    expect(find.text('Nothing here yet.'), findsOneWidget);
   });
 }
 

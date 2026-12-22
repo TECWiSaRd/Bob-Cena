@@ -388,6 +388,62 @@ class ManageBobApi(HttpsApiTests):
         self.assertEqual(data.count(b"HTTP/1.1 "), 2, data)                              # one answer per request, never two for one
         self.assertTrue(data.startswith(b"HTTP/1.1 415"), data[:60])
 
+    def with_routines(self):
+        import history
+        import routines
+        self.ran = []
+        self.ctrl.routines = routines.Routines(config.RoutinesConfig(timezone="America/Los_Angeles"), Path(self.tmp.name) / "r.json",
+                                               run_command=lambda line: self.ran.append(line) or f"did {line}")
+        self.ctrl.history = history.History(Path(self.tmp.name) / "h")
+        history.set_active(self.ctrl.history)
+        self.addCleanup(history.set_active, None)
+
+    def test_routines_through_the_api(self):
+        self.with_routines()
+        get = lambda: self.call("GET", "/api/v1/admin/routines", token=self.owner)[1]
+        doc = get()
+        self.assertEqual((doc["routines"], doc["timezone"]), ([], "America/Los_Angeles"))
+        self.assertEqual(doc["actions"]["music"]["needs"], ["play", "pause", "next", "previous"])
+        morning = {"name": "Good morning", "at": "07:30", "days": ["mon", "fri"], "actions": [{"do": "say", "text": "hi"}]}
+        status, reply = self.call("POST", "/api/v1/admin/routines", {"op": "save", "routine": morning}, token=self.owner)
+        self.assertEqual((status, reply["id"]), (200, "good-morning"))
+        row = get()["routines"][0]
+        self.assertEqual((row["summary"], row["next"][11:16]), ("07:30 mon,fri: say hi", "07:30"))
+        self.assertIn("/say hi", self.call("POST", "/api/v1/admin/routines", {"op": "test", "id": "good-morning"}, token=self.owner)[1]["output"])
+        self.assertEqual(self.ran, [])                                                   # a dry run runs nothing
+        self.call("POST", "/api/v1/admin/routines", {"op": "run", "id": "good-morning"}, token=self.owner)
+        self.assertEqual(self.ran, ["/say hi"])
+        self.call("POST", "/api/v1/admin/routines", {"op": "enable", "id": "good-morning", "on": False}, token=self.owner)
+        self.assertIsNone(get()["routines"][0]["next"])
+        bad = {**morning, "actions": [{"do": "goto", "arg": "kitchen"}]}
+        status, reply = self.call("POST", "/api/v1/admin/routines", {"op": "save", "routine": bad}, token=self.owner)
+        self.assertEqual(status, 400)
+        self.assertIn("isn't something a routine can do", reply["error"])
+        self.assertEqual(self.call("POST", "/api/v1/admin/routines", {"op": "run", "id": "nope"}, token=self.owner)[0], 404)
+        self.assertEqual(self.call("POST", "/api/v1/admin/routines", {"op": "delete", "id": "good-morning"}, token=self.owner)[0], 200)
+        self.assertEqual(get()["routines"], [])
+
+    def test_history_through_the_api_owner_only(self):
+        self.with_routines()
+        import history
+        history.record("tablet", "Kai switched in on Kitchen tablet")
+        history.record("owner", "/speed 0.5", "adam")
+        rows = self.call("GET", "/api/v1/admin/history", token=self.owner)[1]["rows"]
+        self.assertEqual([r["kind"] for r in rows], ["owner", "tablet"])
+        rows = self.call("GET", "/api/v1/admin/history?q=kai", token=self.owner)[1]["rows"]
+        self.assertEqual(len(rows), 1)
+        rows = self.call("GET", "/api/v1/admin/history?kind=owner&limit=5", token=self.owner)[1]
+        self.assertEqual([r["kind"] for r in rows["rows"]], ["owner"])
+        self.assertIn("tablet", rows["kinds"])
+        for path in ("/api/v1/admin/history", "/api/v1/admin/routines"):
+            self.assertEqual(self.call("GET", path, token=self.sam)[0], 403)
+        self.assertEqual(self.call("POST", "/api/v1/admin/routines", {"op": "save", "routine": {}}, token=self.sam)[0], 403)
+
+    def test_saving_profiles_is_in_the_history(self):
+        self.with_routines()
+        self.call("POST", "/api/v1/admin/profiles", SAMPLE, token=self.owner)
+        self.assertTrue(self.ctrl.history.search("profiles saved in the app"))
+
     def test_claude_has_no_tool_for_any_of_it(self):
         import brain
         names = {t["name"] for t in brain.build_tools(3.0, colors=True, mecanum=True)}
