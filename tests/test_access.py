@@ -306,7 +306,12 @@ class WebTests(unittest.TestCase):
 
     def test_driving_works_with_a_personal_token(self):
         srv = self.serve(self.policy("Kai's House"))
-        self.assertEqual(self.post(srv, "/api/drive?token=kai-secret-12345", {"left": 0.5, "right": 0.5}), 200)
+        move = {"left": 0.5, "right": 0.5, "s": "page", "n": 1, "sent": srv.drive_order.now()}
+        self.assertEqual(self.post(srv, "/api/drive?token=kai-secret-12345", move), 200)
+        self.assertEqual(srv.controller.moves, [(0.5, 0.5)])
+        self.post(srv, "/api/drive?token=kai-secret-12345", move)                                  # the same one again, and a late one
+        self.post(srv, "/api/drive?token=kai-secret-12345", {**move, "n": 2, "sent": move["sent"] - 5})
+        self.post(srv, "/api/drive?token=kai-secret-12345", {"left": 0.5, "right": 0.5})           # a page from before the numbers
         self.assertEqual(srv.controller.moves, [(0.5, 0.5)])
 
     def test_wrong_guesses_lock_that_address_out(self):

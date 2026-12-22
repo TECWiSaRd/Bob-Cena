@@ -170,7 +170,7 @@ class SharedTabletApiTests(HttpsApiTests):
         session = reply["session"]
         self.as_tablet("POST", "/api/v1/cmd", {"cmd": "/say hi"}, session=session)
         self.assertEqual(self.ctrl.handled[-1][:2], ("/say hi", "app:Kai"))       # Kai's profile and Kai's Claude key
-        self.as_tablet("POST", "/api/v1/drive", {"left": 0.5, "right": 0.5}, session=session)
+        self.as_tablet("POST", "/api/v1/drive", {"left": 0.5, "right": 0.5, "s": "t", "n": 1, "sent": self.srv.drive_order.now()}, session=session)
         self.assertEqual(self.ctrl.drivers[-1], "app:Kai")
         me = self.as_tablet("GET", "/api/v1/me", session=session)[1]
         self.assertEqual((me["person"], me["locked"]), ("Kai", False))

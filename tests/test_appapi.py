@@ -255,7 +255,7 @@ class HttpsApiTests(unittest.TestCase):
             status, _ = self.call("POST", "/api/v1/drive", raw_body=raw, token=token)
             self.assertEqual(status, 400, left)
         self.assertEqual(self.ctrl.moves, [])
-        self.assertEqual(self.call("POST", "/api/v1/drive", {"left": 5, "right": -5}, token=token)[0], 200)
+        self.assertEqual(self.call("POST", "/api/v1/drive", self.drive(5, -5), token=token)[0], 200)
         self.assertEqual(self.ctrl.moves, [(1.0, -1.0)])                       # ordinary out-of-range numbers are still just clamped
 
     def test_an_invite_for_a_person_makes_the_device_theirs(self):
@@ -323,13 +323,28 @@ class HttpsApiTests(unittest.TestCase):
             self.assertEqual(self.call("GET", path)[0], 403, path)
         self.assertEqual(self.call("POST", "/api/cmd", {"cmd": "/say hi"})[0], 403)
 
+    def drive(self, left, right, n=1, age=0.0):
+        return {"left": left, "right": right, "s": "test", "n": n, "sent": self.srv.drive_order.now() - age}
+
+    def test_drive_ignores_moves_that_are_late_or_overtaken_and_says_so(self):
+        token = self.pair()[3]["token"]
+        send = lambda body: self.call("POST", "/api/v1/drive", body, token=token)[1]
+        self.assertNotIn("refused", send(self.drive(0.5, 0.5, n=1)))
+        self.assertEqual(send(self.drive(0.5, 0.5, n=2, age=3))["refused"], "late")
+        send(self.drive(0, 0, n=5))
+        self.assertEqual(send(self.drive(0.5, 0.5, n=4))["refused"], "order")          # it was sent before the stop
+        self.assertEqual(send({"left": 0.5, "right": 0.5})["refused"], "update")        # an app from before the numbers
+        self.assertEqual(self.ctrl.moves, [(0.5, 0.5)])
+        self.assertGreaterEqual(self.ctrl.stops, 1)
+        self.assertLess(abs(send(self.drive(0, 0, n=6))["clock"] - self.srv.drive_order.now()), 5)
+
     def test_drive_is_clamped_and_zero_stops(self):
         token = self.pair()[3]["token"]
-        self.call("POST", "/api/v1/drive", {"left": 9, "right": -9}, token=token)
+        self.call("POST", "/api/v1/drive", self.drive(9, -9), token=token)
         self.call("POST", "/api/v1/drive", {"left": 0, "right": 0}, token=token)
         self.assertEqual(self.ctrl.moves, [(1.0, -1.0)])
         self.assertEqual(self.ctrl.drivers, ["app:Test Mac"])                # the device's person, so their profile limits the move
-        self.assertEqual(self.ctrl.stops, 1)
+        self.assertGreaterEqual(self.ctrl.stops, 1)
         self.assertEqual(self.call("POST", "/api/v1/drive", {"left": "x"}, token=token)[0], 400)
 
     def test_me_says_who_the_device_is_for_and_what_their_profile_allows(self):

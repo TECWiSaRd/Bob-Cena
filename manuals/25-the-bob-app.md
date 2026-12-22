@@ -135,6 +135,8 @@ I tried this here: the zip is 8.7 MB and the unzipped app starts.
 | "The certificate doesn't match" | something else is answering at Bob's address, or his `certs/` folder was recreated. If it was you, unpair and pair again |
 | "Bob no longer recognises this device" | it was removed with `/devices remove`; tap Pair again |
 | No picture | the camera is off (`/camera on`), or the camera is stuck (`/check`) |
+| "The connection is too slow to drive safely" | your moves take more than 0.7 seconds to reach Bob, so he ignores them instead of doing them late. Get closer to the Wi-Fi, or use [Bluetooth](31-bluetooth-control.md) |
+| Bob doesn't move, but everything else works | the app is older than Bob: he only takes driving from an app that numbers its moves (26.12 or newer). Update the app. Stop and the emergency stop work from any version |
 | Mac asks to allow local network access | allow it; without it Bonjour can't find Bob (you can still type his address) |
 
 ## More than one Bob

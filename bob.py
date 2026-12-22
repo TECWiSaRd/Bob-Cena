@@ -1332,7 +1332,7 @@ class Controller:
         now = self._last_manual = time.monotonic()
         if now - self._last_manual_event > 2.0:   # a held key sends many moves a second: note the start of each burst
             self._last_manual_event = now
-            self.timeline.record("manual_move", left=round(left, 2), right=round(right, 2), seconds=round(seconds, 2),
+            self.timeline.record("manual_move", left=round(left, 2), right=round(right, 2), seconds=round(seconds, 2), by=by,
                                  **({"strafe": round(strafe, 2)} if strafe else {}))
         extra = (strafe,) if strafe else ()          # (only passed when sliding, so every drive keeps working with the old arguments)
         if blocking:

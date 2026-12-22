@@ -138,7 +138,9 @@ works as before).
   wipe his memory, start a calibration or change the model.
 - **Hold-to-drive is fail-safe.** While you hold an arrow, the page sends a short "drive" pulse every
   quarter second, and each pulse lasts less than half a second. Let go, lose signal or close the page, and
-  the wheels stop by themselves. The speed cap, obstacle reflex and emergency stop all still apply.
+  the wheels stop by themselves. A pulse that arrives late (over 0.7 seconds old) or out of order is ignored,
+  so a slow connection can't keep him moving. After updating Bob, reload a page that was already open: he
+  ignores the arrows on an old one (its Stop still works). The speed cap, obstacle reflex and emergency stop all still apply.
 - **Use it over Tailscale.** On plain Wi-Fi, the password travels unencrypted, so someone on the same
   network could in principle see it. Tailscale encrypts the connection.
 
