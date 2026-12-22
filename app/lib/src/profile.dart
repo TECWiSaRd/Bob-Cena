@@ -36,6 +36,7 @@ class BobProfile {
   final bool shared;
 
   BobProfile copyWith({
+    String? name,
     String? host,
     int? port,
     String? user,
@@ -44,7 +45,7 @@ class BobProfile {
     bool? shared,
     bool forgetBluetooth = false,
   }) => BobProfile(
-    name: name,
+    name: name ?? this.name,
     host: host ?? this.host,
     port: port ?? this.port,
     fingerprint: fingerprint,

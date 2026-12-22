@@ -295,6 +295,15 @@ class AppState extends ChangeNotifier {
             ),
           );
         }
+        final robot = m['robot'];
+        final now = profile;
+        if (now != null &&
+            robot is String &&
+            robot.trim().isNotEmpty &&
+            robot.trim() != now.name) {
+          // Bob was renamed after this device paired ([robot] name): show the name he goes by now
+          unawaited(_saveProfile(now.copyWith(name: robot.trim())));
+        }
         if (m['shared'] == true && m['locked'] == true) {
           // Bob has ended the session (idle, or the PIN was cleared): back to the picker.
           c.session = null;

@@ -632,7 +632,8 @@ def handle_v1(h, server, method: str, url, query) -> None:
             prof = profiles.for_request(f"app:{label}" if is_device else str(who), "dashboard")
         reply = {"person": label, "owner": bool(prof.owner) if prof is not None else not shared,
                  "profile": prof.as_dict() if prof is not None else None,
-                 "nickname": server.nicknames.get(label) if label else None}
+                 "nickname": server.nicknames.get(label) if label else None,
+                 "robot": c.cfg.robot_name() if c and hasattr(c.cfg, "robot_name") else "Bob"}  # the app keeps its saved name in step
         if shared:
             reply.update(shared=True, locked=label is None, lock_after=int(server.sessions.idle))
         return h._json(reply)

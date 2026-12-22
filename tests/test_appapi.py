@@ -334,7 +334,7 @@ class HttpsApiTests(unittest.TestCase):
 
     def test_me_says_who_the_device_is_for_and_what_their_profile_allows(self):
         token = self.pair()[3]["token"]
-        self.assertEqual(self.call("GET", "/api/v1/me", token=token)[1], {"person": "Test Mac", "owner": True, "profile": None, "nickname": None})
+        self.assertEqual(self.call("GET", "/api/v1/me", token=token)[1], {"person": "Test Mac", "owner": True, "profile": None, "nickname": None, "robot": "Bob"})
         from profiles import Profiles
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "profiles.toml").write_text('[person."test mac"]\nmax_speed = 0.3\ndeny = ["music"]\n')
@@ -343,6 +343,11 @@ class HttpsApiTests(unittest.TestCase):
         self.assertEqual((body["person"], body["owner"]), ("Test Mac", False))
         self.assertEqual((body["profile"]["max_speed"], body["profile"]["deny"]), (0.3, ["music"]))
         self.assertEqual(self.call("GET", "/api/v1/me")[0], 401)
+
+    def test_me_gives_the_name_bob_goes_by_now(self):
+        token = self.pair()[3]["token"]                                    # paired while he was called Bob
+        self.ctrl.cfg.robot_name = lambda: "Lyra"                          # then renamed in [robot] name
+        self.assertEqual(self.call("GET", "/api/v1/me", token=token)[1]["robot"], "Lyra")
 
     def test_snapshot_and_stream_need_the_token_and_stop_when_unpaired(self):
         token = self.pair()[3]["token"]

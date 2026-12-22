@@ -285,6 +285,53 @@ void main() {
     s.dispose();
   });
 
+  test('a renamed Bob shows his new name, and the pairing is kept', () async {
+    final answers = [
+      {
+        'person': null,
+        'owner': false,
+        'shared': true,
+        'locked': true,
+        'robot': 'Bob',
+      },
+      {
+        'person': null,
+        'owner': false,
+        'shared': true,
+        'locked': true,
+        'robot': '  ',
+      },
+      {'person': null, 'owner': false, 'shared': true, 'locked': true},
+    ];
+    final s = AppState(autoConnect: false);
+    final p = BobProfile(
+      name: 'Lyra', // the name he had when the tablet paired
+      host: '100.125.163.15',
+      port: 8443,
+      fingerprint: 'ab' * 32,
+      token: 'tok',
+      device: 'Tablet',
+      shared: true,
+    );
+    s.profile = p;
+    s.profiles = [p];
+    s.client = _AnswersMe(answers);
+    await s.refreshMe();
+    await Future<void>.delayed(Duration.zero);
+    expect(s.robotName, 'Bob');
+    expect(s.profiles.single.name, 'Bob'); // saved, so it stays after a restart
+    expect(s.profile!.token, 'tok');
+    expect(s.profile!.host, '100.125.163.15');
+    for (var i = 0; i < 2; i++) {
+      await s
+          .refreshMe(); // a blank or missing name (an older Bob) changes nothing
+      await Future<void>.delayed(Duration.zero);
+      expect(s.robotName, 'Bob');
+    }
+    s.client = null;
+    s.dispose();
+  });
+
   testWidgets('the lock screen says so plainly when Bob cannot be reached', (
     t,
   ) async {
