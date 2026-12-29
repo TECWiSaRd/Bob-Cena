@@ -2,8 +2,7 @@
 """Make the Android app's icon from the 1024 x 1024 logo.
 
     pip install pillow
-    python3 app/tool/make_android_icon.py                       # uses temp/bob-app_logo.png
-    python3 app/tool/make_android_icon.py path/to/logo.png
+    python3 app/tool/make_android_icon.py path/to/logo.png      # (the logo isn't in the repository)
 
 Android 8 and later cut the icon to the phone's own shape (circle, squircle...) from a larger picture, and may slide it a little, so the logo fills
 what is normally seen and its edges are carried on outward. Android 13 and later can also show it in one colour to match the wallpaper: for that
@@ -14,8 +13,10 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
+if len(sys.argv) != 2:
+    sys.exit(__doc__)
 ROOT = Path(__file__).resolve().parent.parent.parent
-SRC = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "temp" / "bob-app_logo.png"
+SRC = Path(sys.argv[1])
 RES = ROOT / "app" / "android" / "app" / "src" / "main" / "res"
 DENSITY = {"mdpi": 1, "hdpi": 1.5, "xhdpi": 2, "xxhdpi": 3, "xxxhdpi": 4}
 WHOLE, SEEN = 108, 72                       # Android's icon canvas, and the part of it that is normally seen (dp)
@@ -104,5 +105,6 @@ ink = mono.crop((pad, pad, pad + 1024, pad + 1024)).resize((240, 240), Image.LAN
 tint.paste(Image.new("RGB", (240, 240), "#1B3A7A"), (0, 0), ink)
 sheet.paste(tint, (630, 30), shapes[0])
 sheet.paste(rounded.resize((240, 240), Image.LANCZOS), (930, 30), rounded.resize((240, 240), Image.LANCZOS))
+(ROOT / "temp").mkdir(exist_ok=True)
 sheet.save(ROOT / "temp" / "bob-app_icon_android_preview.png")
 print(f"Wrote the icons to {RES.relative_to(ROOT)} (background {background}); preview: temp/bob-app_icon_android_preview.png")

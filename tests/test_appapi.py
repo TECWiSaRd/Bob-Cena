@@ -16,7 +16,8 @@ import certs  # noqa: E402
 import config  # noqa: E402
 from appapi import DeviceStore, Pairing, client_proof, normalize_code, server_proof, show_code  # noqa: E402
 
-HAVE_OPENSSL = certs.ensure_cert(Path(tempfile.mkdtemp()), "testhost") is not None
+with tempfile.TemporaryDirectory() as folder:
+    HAVE_OPENSSL = certs.ensure_cert(Path(folder), "testhost") is not None
 
 
 class Clock:
@@ -158,7 +159,9 @@ class TheCertificateKey(unittest.TestCase):
     def test_the_key_names_its_curve_so_modern_tls_accepts_it(self):
         # LibreSSL (macOS) wrote the curve out in full unless told not to; the app's TLS then refused every connection.
         import subprocess
-        cert, _, _ = certs.ensure_cert(Path(tempfile.mkdtemp()), "testhost")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cert, _, _ = certs.ensure_cert(Path(tmp.name), "testhost")
         text = subprocess.run(["openssl", "x509", "-in", str(cert), "-noout", "-text"], capture_output=True, text=True).stdout
         self.assertIn("ASN1 OID: prime256v1", text)                       # named...
         self.assertNotIn("Field Type", text)                               # ...not written out in full
