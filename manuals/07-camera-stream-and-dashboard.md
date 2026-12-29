@@ -3,9 +3,9 @@
 The camera is Bob's main sense: Claude sees a picture every tick. This manual covers setting up the camera,
 watching what Bob sees from your Mac or phone, and the phone dashboard you can use to control him.
 
-> **Status:** the camera code supports both camera types, but your **USB camera hasn't been confirmed
-> working on the Pi yet**. The video stream and the dashboard were tested on a Mac (the dashboard's script
-> was checked for errors), but **the dashboard page hasn't been opened in a real phone browser yet**.
+> **Status:** the camera code supports both camera types, and a USB webcam works on the real Bob, also watched from a phone far
+> away through the Bob app. The dashboard was tested on a Mac (its script was checked for errors), but **the dashboard page
+> hasn't been opened in a real phone browser yet**.
 
 ---
 

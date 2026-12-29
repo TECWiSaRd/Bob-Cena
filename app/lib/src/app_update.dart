@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:url_launcher/url_launcher.dart';
 
 /// The version of this app. Keep it equal to `version:` in pubspec.yaml (a test checks).
-const appVersion = '26.11.0';
+const appVersion = '26.12.0';
 
 const releasesApi =
     'https://api.github.com/repos/TECWiSaRd/Bob-Cena/releases/latest';

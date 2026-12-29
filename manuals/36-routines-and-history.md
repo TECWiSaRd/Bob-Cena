@@ -1,6 +1,7 @@
 # Manual 36: Routines, and the activity history
 
-> **Status:** built and tested in simulation, including the clocks changing, restarts and a clock that jumps. **Not yet tried on the real Bob.**
+> **Status:** a routine ran on time on the real Bob, and the history showed it (22 December 2026). The clocks changing, restarts and a clock that jumps
+> were tested in simulation. **Nobody has heard a routine speak through the speaker yet.**
 
 ## Routines
 

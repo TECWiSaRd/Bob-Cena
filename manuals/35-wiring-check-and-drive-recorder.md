@@ -1,6 +1,7 @@
 # Manual 35: Checking the wheels, and recording a drive
 
-> **Status:** built and tested with pretend pins and a pretend camera. **Not yet tried on the real Bob.**
+> **Status:** the recorder has been used on the real Bob (22 December 2026). The wheel test was tested with pretend pins only. **It has not yet been tried
+> on the real Bob.**
 
 ## Is he wired the way he thinks he is?
 

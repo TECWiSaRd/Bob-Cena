@@ -4,8 +4,8 @@ A tablet on the kitchen counter that everybody uses to control Bob. It belongs t
 "Who's using Bob?". You tap your name and type your PIN, and the tablet then acts as **you**: your profile (manual 32), your speed limit,
 your Claude key. After a few minutes with nobody touching it, or when you tap **Lock**, it goes back to the lock screen.
 
-> **Status:** built and tested in simulation: the PINs, sessions and API against the real server code, and the app against the real Python
-> server. **Not yet tried on a real tablet or on the Pi.**
+> **Status:** the PINs, and locking by itself when nobody uses it, work on a real tablet with the real Bob (22 December 2026). The rest is tested
+> in simulation: the PINs, sessions and API against the real server code, and the app against the real Python server.
 
 ## Setting it up
 
