@@ -1,0 +1,143 @@
+# Manual 37: Self-driving
+
+> **Status:** an experiment, and off until you switch it on. It was tested in simulation and with pretend wheels only: **Bob has not driven himself on a
+> real floor yet.** For the first drives, stand right next to him.
+
+Drive Bob along a way once while he records it. After that he can look through his camera and work out how to go the same way again. The app shows
+what he would do. If you allow it, he also does it, **for as long as you hold a button**.
+
+Three things can find the way, and you can switch between them in the app at any moment:
+
+| | Memory | GNM | ViNT |
+|---|---|---|---|
+| What it is | Bob himself, comparing what he sees with the pictures of your drive | an AI model on another computer | a bigger one |
+| Can it drive him? | yes, while you hold the button | no, it only suggests | no, it only suggests |
+| Needs another computer | no | yes | yes |
+| Time for one picture | about 30 ms on Bob's Pi 4 | about 14 ms on a ThinkCentre M720q | about 64 ms there |
+
+Memory is the one to use. In a simulation made from one of Bob's own recordings, GNM and ViNT steered too weakly and usually left the way within 20
+seconds, and Memory followed it to the end. They are still there to compare with.
+
+## What he can and can't do
+
+- He goes along **one way you drove**, forward, from its start to its end. He can't make up a way of his own, or choose a room to go to.
+- He steers back to the line when he drifts off it, and learns how your floor turns him while he drives.
+- He stops by himself when he doesn't recognise the place, when something new stands in front of him, when his wheels turn but he isn't getting
+  anywhere, and at the end.
+- **He can miss things.** In simulation he noticed 188 of 192 new things in his way. The other four were lower than his camera, about 5 inches
+  tall, and he ran into them. A shoe, a cable, a toy, a pet or the edge of a stair may not stop him. **You are the one who watches the floor.**
+- Don't use it near stairs, or near small children and pets.
+
+## Setting it up, once
+
+Put this in `config.local.toml` on Bob, and restart him:
+
+```toml
+[selfdrive]
+enabled = true
+steer = true       # leave this out to see suggestions only
+```
+
+`steer` can only be changed in that file, not from the app. How fast he goes is `pace`: 0.6 of the speed cap, unless you change it (0.2 to 1).
+
+## The first time, step by step
+
+1. **Record the way.** `/record on`, drive him along it once, `/record off` (manual 35). Go steadily and forward, with gentle turns, and start and end
+   where he should. A bit of tape on the floor marks the start.
+2. **In the app**, on the Drive page, under **Self-driving**: choose that recording, pick **Memory**, and switch it on. He needs a second or two to
+   learn the way.
+3. **Put him back at the start**, facing the same way, within about 2 inches of where he was.
+4. **Drive him along it by hand first**, and watch the arrow. It should point the way you are steering, and the place on the route should count up. If
+   he often says that he doesn't recognise the place, record the way again before you go on.
+5. **Now let him.** Put him back at the start and switch **AI** thinking off (two can't steer at once). Stand next to him, and hold **Hold to let him
+   drive**. Let go, and he stops.
+
+Try the stops early on: let go halfway, press the emergency stop, and put a big box in his way.
+
+The same from the console, except the button:
+
+```
+/selfdrive                             what it is doing, and the latest suggestion
+/selfdrive route 2026-12-20_101500     use that recording as the route (none = forget it)
+/selfdrive model memory                or gnm, or vint; he remembers it
+/selfdrive on                          and off
+```
+
+## When he stops by himself
+
+The app says why, and a phone buzzes. That press is over then: **he never sets off again by himself**, even if the reason has gone. Let go, and press again.
+
+| What it says | What to do |
+|---|---|
+| he doesn't recognise this place | put him back on the way, facing along it. If it keeps happening there, the light or the furniture has changed: record the way again |
+| something ahead looks different from the drive he remembers | look what it is. Move it, or drive him past it by hand. If it is there to stay, record the way again |
+| the wheels are on but he isn't getting anywhere | he is stuck on something, or the battery is low |
+| this is the end of the route | he is there |
+| he can't see anything at the moment | check that the camera is on (manual 07) |
+| Claude is awake, and two can't steer at once | switch AI off in the app, or `/pause` |
+| the connection was gone for a moment | press again; if it happens often, get closer to the Wi-Fi |
+| somebody stopped him, or somebody took over the driving | ask them first |
+
+## Everything that stops him
+
+- **Letting go.** Leaving the page or the app counts too. If the phone loses its connection, he stops within half a second.
+- The **emergency stop**, from anywhere, and anybody touching a stick, a controller or the arrow keys.
+- `/pause`, `/selfdrive off` and `/motion off`.
+- Your voice does **not** stop him: he is deaf while his wheels turn (manual 16).
+
+The speed cap, the distance sensor (if he has one) and each person's profile count here just as when somebody drives him by hand. Somebody whose profile
+doesn't let them drive has no button.
+
+## Which is best on your floor?
+
+Record the same way **twice**, copy both recordings to a computer (manual 35 shows how) together with Bob's `driver` folder, and run this in the folder
+that holds it:
+
+```bash
+python -m pip install -r driver/requirements.txt
+python -m driver compare THE-SECOND-DRIVE THE-FIRST-DRIVE
+```
+
+The table shows how often each one turned the same way as you did, whether it went straight when you did, whether it found the end, and, for Memory, how
+often he would have stopped. Bends matter: a drive that is nearly all straight says little. GNM and ViNT are left out until you fetch them (below).
+
+If you record while he drives himself, each picture also keeps where he thought he was and what he wanted to do. That is the best way to find out why he
+stopped.
+
+## GNM and ViNT, on another computer
+
+They are too heavy for the Pi. On Windows, Mac or Linux with Python 3.12 or newer, copy Bob's `driver` folder there. In the folder that holds it:
+
+```bash
+python -m pip install -r driver/requirements.txt
+python -m driver get-models
+python -m driver pair BOBS-ADDRESS:8443
+python -m driver run
+```
+
+`pair` asks for a code. Get it by typing `/pair driver` on Bob's console, and type it into the other computer yourself. It is good for five minutes and
+for one computer. The very first `run` can take some minutes while the graphics chip gets ready. Then pick GNM or ViNT in the app: the arrow shows which
+way it would have gone.
+
+That computer may look and suggest, nothing else. Bob refuses everything else it asks: driving, commands, settings, even stopping him. Take it away again
+with `/devices remove NAME`.
+
+| What you see | What to do |
+|---|---|
+| "No driving computer is connected" | start `python -m driver run` there, and check it reaches Bob's address |
+| "Waiting for a suggestion..." | it needs a second or two of pictures first; check the camera is on |
+| "whoever answered there is not the Bob this computer was paired with" | Bob's certificate changed: pair again, but only if you know why it changed |
+
+## Good to know
+
+- **Who sees the pictures:** with Memory, nobody: nothing leaves Bob. With GNM or ViNT, the other computer gets what the camera sees and the pictures of
+  the route while it is on. It keeps them in its memory only.
+- **Only the owner** can set it up and switch it on. Anyone can switch it off, and anyone who may drive can hold the button. It is always off after Bob
+  restarts. Claude has nothing to do with it.
+- **A new camera, or one that was moved, means recording the way again.** `fov_deg` under `[camera]` has to be about right as well.
+- **Light:** a darker or lighter picture didn't bother him in simulation. Real evenings and sunny floors haven't been tried.
+- What he sees counts for under a second (`expire_s`), measured from when the picture was taken. After that he stops.
+
+GNM and ViNT were made at UC Berkeley ([their project](https://github.com/robodhruv/visualnav-transformer), MIT licence). The converted files come from
+[the authors of a 2026 test with other robots](https://arxiv.org/html/2603.25937) ([files](https://huggingface.co/LearningMae/vnm_zeroshot_eval)), and the
+program checks they are exactly the ones used here.

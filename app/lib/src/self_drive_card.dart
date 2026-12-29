@@ -1,11 +1,18 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import 'app_state.dart';
+import 'drive_sender.dart';
 import 'tabs.dart' show flip;
 
-/// Self-driving suggestions (manual 37): another computer looks through Bob's camera and says how it would steer. It can't move him.
-/// The owner switches it on, and picks the route and which model suggests; everyone else sees it while it is on and can switch it off.
+/// Self-driving (manual 37), along a way Bob was driven once. Something looks through his camera and says how to steer: his own memory, or a
+/// model on another computer. With his memory, and if his settings allow it, he drives himself while [HoldToDrive] is held.
+/// The owner switches it on, and picks the route and who finds the way; everyone else sees it while it is on and can switch it off.
 class SelfDriveCard extends StatelessWidget {
   const SelfDriveCard({super.key});
 
@@ -25,6 +32,7 @@ class SelfDriveCard extends StatelessWidget {
       _ => const <String, String>{},
     };
     final model = '${sd['model']}';
+    final steer = sd['steer'] == true;
     final route = '${sd['route'] ?? ''}';
     final routes = [for (final r in (sd['routes'] as List? ?? const [])) '$r'];
     if (route.isNotEmpty && !routes.contains(route)) routes.insert(0, route);
@@ -44,7 +52,7 @@ class SelfDriveCard extends StatelessWidget {
               children: [
                 Expanded(
                   child: Text(
-                    'Self-driving suggestions',
+                    'Self-driving',
                     style: Theme.of(context).textTheme.titleSmall,
                   ),
                 ),
@@ -60,7 +68,11 @@ class SelfDriveCard extends StatelessWidget {
               ],
             ),
             Text(
-              'It only suggests. It can\'t move Bob.',
+              steer
+                  ? 'He drives only while you hold the button. He can miss things in his way, so stay next to him.'
+                  : model == 'memory' && owner
+                  ? 'It only suggests. It can\'t move Bob, unless you allow it in his settings (manual 37).'
+                  : 'It only suggests. It can\'t move Bob.',
               style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
             ),
             if (owner) ...[
@@ -102,6 +114,14 @@ class SelfDriveCard extends StatelessWidget {
                 ),
             ],
             if (on) ...[const SizedBox(height: 8), _Now(sd, models[model])],
+            if (on && steer && s.may('drive')) ...[
+              const SizedBox(height: 12),
+              HoldToDrive(
+                reachable: s.online,
+                holding: sd['holding'] == true,
+                stopped: '${sd['stopped'] ?? ''}',
+              ),
+            ],
           ],
         ),
       ),
@@ -130,9 +150,12 @@ class _Now extends StatelessWidget {
       final Map<dynamic, dynamic> m => m,
       _ => null,
     };
+    final note = '${sd['note'] ?? ''}';
     if (now == null) {
       return Text(
-        sd['connected'] == true
+        note.isNotEmpty
+            ? sentence(note)
+            : sd['connected'] == true
             ? 'Waiting for a suggestion...'
             : 'No driving computer is connected. Start the driver program there.',
         key: const Key('self-drive-waiting'),
@@ -156,6 +179,228 @@ class _Now extends StatelessWidget {
           child: Text(
             '${model ?? 'It'} says: ${now['words']}\n'
             'Place ${now['at']} of ${now['of']} on the route',
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// "there is no picture", as Bob says it, made into a sentence of its own.
+String sentence(String words) =>
+    words.isEmpty ? words : '${words[0].toUpperCase()}${words.substring(1)}.';
+
+/// "Hold to let him drive": he drives himself for as long as a finger is on it. He stops the moment it isn't, and also when this page or the
+/// app is left. When he stops by himself Bob says why, and then that press is over: he waits for the next one.
+class HoldToDrive extends StatefulWidget {
+  const HoldToDrive({
+    super.key,
+    this.reachable = true,
+    this.holding = false,
+    this.stopped = '',
+  });
+
+  /// He can be reached over Wi-Fi or the internet. (Not over Bluetooth: there he couldn't say why he stops.)
+  final bool reachable;
+
+  /// What Bob says: is somebody holding it somewhere, and why he last stopped by himself.
+  final bool holding;
+  final String stopped;
+
+  @override
+  State<HoldToDrive> createState() => _HoldToDriveState();
+}
+
+class _HoldToDriveState extends State<HoldToDrive> with WidgetsBindingObserver {
+  static const _screen = MethodChannel('bob/screen');
+  int? _pointer; // the finger that holds it; others are ignored
+  Timer? _timer; // runs while he may drive
+  int _press = 0;
+  String? _why; // why he stopped by himself, this time
+  bool _mine =
+      false; // "holding" may still be about our own press: his news is a moment old
+  AppState? _state;
+  DriveSender? _sender;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Provider lookups are not allowed from dispose.
+    _state = context.read<AppState>();
+  }
+
+  @override
+  void didUpdateWidget(HoldToDrive old) {
+    super.didUpdateWidget(old);
+    if (!widget.holding && _timer == null) _mine = false;
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _letGo();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // No finger on the button can be trusted while the app isn't in front.
+    if (state != AppLifecycleState.resumed && _timer != null) {
+      _letGo();
+      setState(() {});
+    }
+  }
+
+  void _hold(int pointer) {
+    final sender = _state?.client?.driving;
+    if (_pointer != null || sender == null || !widget.reachable) return;
+    _pointer = pointer;
+    _sender = sender..onOver = _over;
+    _press = sender.newPress();
+    _timer = Timer.periodic(const Duration(milliseconds: 250), (_) => _send());
+    _keepScreenOn(true);
+    _send();
+    setState(() {
+      _why = null;
+      _mine = true;
+    });
+  }
+
+  void _send() {
+    final s = _state;
+    if (s == null || s.client?.driving != _sender) {
+      return _over(_press, 'the app has connected again since');
+    }
+    unawaited(s.letHimDrive(_press));
+  }
+
+  /// A phone switches its screen off under a thumb that lies still, and leaving the app stops him.
+  void _keepScreenOn(bool on) {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    unawaited(_screen.invokeMethod<void>('keepOn', on).catchError((_) {}));
+  }
+
+  void _quiet() {
+    _keepScreenOn(false);
+    _timer?.cancel();
+    _timer = null;
+    _sender?.onOver = null;
+  }
+
+  /// He stopped by himself. Nothing more is sent until the finger has been lifted and put down again.
+  void _over(int press, String why) {
+    if (press != _press || _timer == null) return;
+    _quiet();
+    unawaited(HapticFeedback.heavyImpact());
+    if (mounted) setState(() => _why = why);
+  }
+
+  /// (Without a word to Bob when he had stopped already: somebody else may be driving him by now.)
+  void _letGo() {
+    _pointer = null;
+    if (_timer == null) return;
+    _quiet();
+    unawaited(_state?.stopHim() ?? Future.value());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final driving = _timer != null;
+    final reason = driving
+        ? ''
+        : _why != null
+        ? 'He stopped: $_why.${_pointer == null ? '' : ' You can let go.'}'
+        : !widget.reachable
+        ? 'This needs Wi-Fi: the app can\'t reach him that way now.'
+        : widget.holding && !_mine
+        ? 'Somebody else is holding the button.'
+        : widget.stopped.isNotEmpty
+        ? 'He stopped: ${widget.stopped}.'
+        : '';
+    final (back, front) = driving
+        ? (scheme.primary, scheme.onPrimary)
+        : widget.reachable
+        ? (scheme.primaryContainer, scheme.onPrimaryContainer)
+        : (
+            scheme.onSurface.withValues(alpha: 0.12),
+            scheme.onSurface.withValues(alpha: 0.38),
+          );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (reason.isNotEmpty) ...[
+          Text(
+            reason, // above the button: below it, the hand that holds the phone is in the way
+            key: const Key('self-drive-stopped'),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 8),
+        ],
+        // Raw touches that are claimed at once, as for the stick: the page must not scroll away under the finger.
+        RawGestureDetector(
+          behavior: HitTestBehavior.opaque,
+          gestures: {
+            EagerGestureRecognizer:
+                GestureRecognizerFactoryWithHandlers<EagerGestureRecognizer>(
+                  EagerGestureRecognizer.new,
+                  (_) {},
+                ),
+          },
+          child: Listener(
+            behavior: HitTestBehavior.opaque,
+            onPointerDown: (e) => _hold(e.pointer),
+            onPointerUp: (e) {
+              if (e.pointer == _pointer) setState(_letGo);
+            },
+            onPointerCancel: (e) {
+              if (e.pointer == _pointer) setState(_letGo);
+            },
+            child: Semantics(
+              button: true,
+              label: 'Hold to let him drive',
+              excludeSemantics: true,
+              child: AnimatedContainer(
+                key: const Key('self-drive-hold'),
+                duration: const Duration(milliseconds: 120),
+                constraints: const BoxConstraints(minHeight: 72),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 8,
+                ),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: back,
+                  borderRadius: BorderRadius.circular(36),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      driving ? Icons.pan_tool_alt : Icons.touch_app,
+                      color: front,
+                    ),
+                    const SizedBox(width: 12),
+                    Flexible(
+                      child: Text(
+                        driving ? 'Let go to stop' : 'Hold to let him drive',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 16,
+                          color: front,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
         ),
       ],

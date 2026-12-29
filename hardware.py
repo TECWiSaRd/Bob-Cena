@@ -364,6 +364,7 @@ class Drive:
         self.stop_reason = ""       # why the last move was refused or cut short by the reflex
         self.on_event = None        # optional callback(reason) when the reflex refuses or stops a move (the timeline)
         self.moved_s = 0.0          # total seconds the wheels have run since Bob started (room tags use it to tell how far he has gone)
+        self.stops = 0              # how often he was told to stop, by anything (a move that ran out doesn't count): each one ends self-driving
         self._move_t0 = 0.0
         self._forward = False
         self.command = (0.0, 0.0, 0.0)  # what the running move asked for: left, right, strafe (the drive recorder keeps it)
@@ -578,6 +579,7 @@ class Drive:
     def stop(self) -> None:
         with self._lock:
             self._halt_locked()
+            self.stops += 1
 
     def emergency_stop(self) -> None:
         self.estop.set()

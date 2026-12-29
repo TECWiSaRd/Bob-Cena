@@ -48,6 +48,8 @@ enum DriveTrouble {
 /// drove on for ten seconds, once). So only one move is on its way at a time, and what is sent next is wherever the stick is by then. Every
 /// message has a number that goes up and Bob's own time, and Bob ignores a move that is late or that something newer has overtaken
 /// (driveorder.py). A stop doesn't wait: it goes at once, and cancels every move still on its way.
+///
+/// Letting him drive himself ([along]) goes the same way, so all of that holds for it too.
 class DriveSender {
   DriveSender(this._post, {BobClock? clock, this.patience = _patience})
     : clock = clock ?? BobClock();
@@ -71,8 +73,12 @@ class DriveSender {
   String _run = _newRun();
   int _n = 0;
   bool _busy = false;
-  (double, double)? _next;
+  Map<String, dynamic>? _next;
   int _goodInARow = 0;
+  int _presses = 0;
+
+  /// Called when Bob, driving himself, has stopped: which press that was, and why. That press doesn't count any more.
+  void Function(int press, String why)? onOver;
 
   static String _newRun() {
     final r = Random.secure();
@@ -83,30 +89,45 @@ class DriveSender {
   }
 
   /// Drive like this from now on (or stop, for 0 and 0). Finishes when nothing is waiting to be sent.
-  Future<void> drive(double left, double right) async {
-    if (left == 0 && right == 0) return stop();
-    _next = (left, right); // in place of one still waiting
+  Future<void> drive(double left, double right) =>
+      left == 0 && right == 0 ? stop() : _queue({'left': left, 'right': right});
+
+  /// A number for a new press of "Hold to let him drive".
+  int newPress() => ++_presses;
+
+  /// The button is still held: he goes on by himself for a moment. (No speeds, so a Bob who doesn't know this would just stop.)
+  Future<void> along(int press) =>
+      _queue({'left': 0.0, 'right': 0.0, 'self': press});
+
+  Future<void> stop() async {
+    _next = null;
+    await _send({'left': 0.0, 'right': 0.0});
+  }
+
+  Future<void> _queue(Map<String, dynamic> move) async {
+    _next = move; // in place of one still waiting
     if (_busy) return;
     _busy = true;
     try {
       while (_next != null) {
-        final (l, r) = _next!;
+        final m = _next!;
         _next = null;
-        await _move(l, r);
+        await _move(m);
       }
     } finally {
       _busy = false;
     }
   }
 
-  Future<void> stop() async {
-    _next = null;
-    await _send(0, 0);
-  }
-
-  Future<void> _move(double left, double right) async {
+  Future<void> _move(Map<String, dynamic> move) async {
     try {
-      final reply = await _send(left, right);
+      final reply = await _send(move);
+      if (move['self'] case final int press) {
+        final over = reply['refused'] == 'restart'
+            ? 'another copy of this app has driven him since'
+            : reply['over'];
+        if (over != null) onOver?.call(press, '$over');
+      }
       switch (reply['refused']) {
         case null:
           // One quick move among slow ones doesn't make it a good connection.
@@ -121,11 +142,10 @@ class DriveSender {
     }
   }
 
-  Future<Map<String, dynamic>> _send(double left, double right) async {
+  Future<Map<String, dynamic>> _send(Map<String, dynamic> move) async {
     final run = _run;
     final reply = await _post({
-      'left': left,
-      'right': right,
+      ...move,
       's': run,
       'n': ++_n,
       'sent': clock.now,

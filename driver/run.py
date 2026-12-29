@@ -32,7 +32,8 @@ class Driver:
         """One look and one suggestion. Returns Bob's newest wishes."""
         if not state.get("on") or not state.get("route"):
             self.route, self.nav = "", None            # the pictures of the route are forgotten too
-            self._tell("waiting: suggestions are off (/selfdrive on, or the switch in the app)")
+            self._tell("waiting: Bob finds the way by his own memory (pick GNM or ViNT in the app to use this computer)" if state.get("model") == "memory"
+                       else "waiting: suggestions are off (/selfdrive on, or the switch in the app)")
             return self.link.state()
         if state["route"] != self.route or self.nav is None:
             self.load_route(state)

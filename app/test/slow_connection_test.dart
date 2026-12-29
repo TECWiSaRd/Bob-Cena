@@ -123,13 +123,15 @@ void main() {
     void Function()? halfway,
     void Function()? afterwards,
     Duration then = const Duration(milliseconds: 2500),
+    Future<void> Function()? sends, // (instead of the stick)
   }) async {
     final before = ((await py.ask('handled'))['moved_at'] as List).length;
     void quietly(Future<void> f) => unawaited(f.catchError((Object _) {}));
-    quietly(bob.drive(0.5, 0.5));
+    final send = sends ?? () => bob.drive(0.5, 0.5);
+    quietly(send());
     final t = Timer.periodic(
       const Duration(milliseconds: 250),
-      (_) => quietly(bob.drive(0.5, 0.5)),
+      (_) => quietly(send()),
     );
     await Future<void>.delayed(hold ~/ 2);
     halfway?.call();
@@ -170,6 +172,38 @@ void main() {
     // ...and at most on a move sent just before letting go: 0.7 s is as old as Bob takes.
     expect(late, lessThan(0.75));
     expect(((await py.ask('handled'))['moves'] as List).last, 'stop');
+  });
+
+  test('"Hold to let him drive" obeys the same rules', () async {
+    road.delay = const Duration(milliseconds: 30);
+    final press = bob.driving.newPress();
+    final (moves, late) = await holdTheStick(
+      sends: () => bob.driving.along(press),
+      hold: const Duration(seconds: 3),
+      halfway: () => road.stalled = Completer(),
+      afterwards: () => road.go(trickle: const Duration(milliseconds: 300)),
+      then: const Duration(seconds: 4),
+    );
+    expect(moves, greaterThan(3));
+    expect(late, lessThan(0.75));
+    final all = (await py.ask('handled'))['moves'] as List;
+    expect(all.last, 'stop');
+    expect(all.where((m) => m is List && m.first == 'self').length, moves);
+  });
+
+  test('when he stops by himself, the app hears why', () async {
+    road.delay = const Duration(milliseconds: 30);
+    final said = <(int, String)>[];
+    bob.driving.onOver = (press, why) => said.add((press, why));
+    final press = bob.driving.newPress();
+    await bob.driving.along(press);
+    expect(said, isEmpty);
+    await py.ask("self-stops he doesn't recognise this place");
+    await bob.driving.along(press);
+    expect(said, [(press, "he doesn't recognise this place")]);
+    await py.ask('self-stops');
+    await bob.driving.stop();
+    bob.driving.onOver = null;
   });
 
   test(

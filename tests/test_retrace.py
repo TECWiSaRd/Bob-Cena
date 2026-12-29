@@ -1,0 +1,254 @@
+"""Following a recorded drive by comparing pictures (driver/retrace.py, manual 37), in a made-up room with a pretend Bob: no camera and no wheels.
+How well it works in a real house is for the real Bob to show."""
+import json
+import math
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(BASE), str(BASE / "tests")]
+from driver import route as routes  # noqa: E402
+
+try:
+    import cv2
+    import numpy as np
+    from driver import retrace
+    from driver.retrace import Eye, Floor, Retracer, Route, Wheels
+    from pretend_room import FOV, LEAST, Robot, Room, drive_by_hand, off_the_way
+    HAVE_CV2 = True
+except ImportError:
+    HAVE_CV2 = False
+NAME = "2026-12-20_101500"
+
+
+@unittest.skipUnless(HAVE_CV2, "needs OpenCV")
+class InTheRoom(unittest.TestCase):
+    """One recorded drive along a bend, for all of these."""
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.room = Room()
+        cls.went = drive_by_hand(cls.room, tmp.name, NAME)
+        cls.folder = Path(tmp.name) / NAME
+        cls.rows = routes.forward(routes.read_frames(cls.folder))
+        cls.eye = Eye(FOV)
+        cls.route = Route.read(cls.eye, cls.folder, cls.rows, LEAST)
+
+    def setUp(self):
+        self.room.thing = None
+
+    def guide(self, **kw):
+        return Retracer(self.eye, self.route, Wheels(LEAST, 0.8), **kw)
+
+    def drive(self, bob, guide, seconds=40.0, each=lambda: None):
+        """He steers as `guide` says until it stops him. Returns how far off the way he ever was."""
+        far, until = 0.0, bob.t + seconds
+        while bob.t < until:
+            guide.see(bob.picture(), bob.t, *(bob.wheels if bob.moving else (0.0, 0.0)))
+            left, right = guide.steer(0.6)
+            if left or right:
+                bob.drive(left, right, 0.4)
+            elif guide.found:
+                break
+            for _ in range(4):
+                bob.pass_time(0.05)
+            far = max(far, off_the_way(self.went, bob.x, bob.z))
+            each()
+        return far
+
+    # ---- where he is, and which way he faces
+    def test_the_turn_between_two_pictures(self):
+        there = self.eye.see(self.room.picture(0, 40, 0))
+        for turned in (-25, -12, -3, 0, 4, 15, 25):
+            for light in (0.6, 1.0, 1.4):
+                (off,), (alike,) = self.eye.compare(self.eye.see(self.room.picture(0, 40, turned, light)), [there])
+                self.assertAlmostEqual(off, turned, delta=1.0, msg=(turned, light))
+                self.assertGreater(alike, 0.6)
+
+    def test_he_finds_his_place_anywhere_on_the_way_and_nowhere_else(self):
+        for i in (0, 15, 40, 60):
+            guide, bob = self.guide(), Robot(self.room, *self.went[i], heading=10, light=0.7)
+            for n in range(3):
+                self.assertFalse(guide.found)                                 # (one look is not enough to be sure)
+                self.assertEqual(guide.steer(0.6), (0.0, 0.0))
+                guide.see(bob.picture(), n * 0.2)
+            self.assertTrue(guide.found)
+            self.assertAlmostEqual(guide.route.seconds[round(guide.at)], self.rows[i]["t"], delta=1.0)
+        guide, elsewhere = self.guide(), Robot(Room(seed=2))
+        for n in range(20):
+            guide.see(elsewhere.picture(), n * 0.2)
+        self.assertEqual((guide.found, guide.trouble, guide.steer(0.6)), (False, "lost", (0.0, 0.0)))
+
+    def test_on_a_round_trip_he_begins_at_the_beginning(self):
+        views, n = list(self.route.views), len(self.route)
+        bob = Robot(self.room, x=-3, heading=2)                               # (he came back to a slightly different place, and that is where he is)
+        views += views[:0:-1] + [self.eye.see(bob.picture())] * 2
+        guide = Retracer(self.eye, Route(views, [0.0] * len(views), np.arange(len(views)) / 2, [0.7] * len(views)), Wheels(LEAST, 0.8))
+        _, alike = self.eye.compare(views[-1], views)
+        self.assertGreater(int(np.argmax(alike)), n)
+        for i in range(3):
+            guide.see(bob.picture(), i * 0.2)
+        self.assertLess(guide.at, 3)
+        self.assertEqual(guide.trouble, "")
+
+    def test_he_knows_when_he_is_beside_the_way_and_steers_back_to_it(self):
+        for aside in (-10, 10):                                               # cm to the right of it
+            guide, bob = self.guide(), Robot(self.room, x=aside, z=20)
+            for n in range(25):
+                guide.see(bob.picture(), n * 0.2)
+            self.assertLess(guide.beside * aside, -10, "to the left of it is more than 0")
+            back, guide.beside = guide.difference(0.6), 0.0
+            self.assertGreater((back - guide.difference(0.6)) * aside, 0)     # (more on the right wheel turns him left)
+            bob, guide = Robot(self.room, x=aside), self.guide()
+            self.drive(bob, guide, seconds=11)
+            self.assertLess(off_the_way(self.went, bob.x, bob.z), 5)          # (7 without steering back)
+
+    # ---- driving
+    def test_he_drives_the_way_to_its_end(self):
+        for start in (dict(), dict(x=7, heading=-8), dict(x=-7, heading=8), dict(grip=18, pull=-4), dict(grip=100, pull=5), dict(light=0.6),
+                      dict(light=1.5, x=4)):
+            bob, guide = Robot(self.room, **start), self.guide()
+            far = self.drive(bob, guide)
+            self.assertEqual(guide.trouble, "end", start)
+            self.assertLess(far, abs(start.get("x", 0)) + 3, start)
+            self.assertLess(off_the_way(self.went[-8:], bob.x, bob.z), 8, start)
+
+    def test_at_another_speed_than_the_person_drove(self):
+        for cap in (0.4, 1.0):
+            bob, guide = Robot(self.room, cap=cap), Retracer(self.eye, self.route, Wheels(LEAST, cap))
+            self.assertLess(self.drive(bob, guide), 4, cap)
+            self.assertEqual(guide.trouble, "end", cap)
+
+    def test_he_learns_what_the_floor_does(self):
+        floor = Floor()
+        bob = Robot(self.room, grip=20, pull=5)
+        self.drive(bob, self.guide(floor=floor))
+        self.assertAlmostEqual(floor.pull, 5, delta=2.5)
+        self.assertLess(floor.grip, 32)
+
+    # ---- stopping by himself
+    def test_he_stops_before_something_new(self):
+        for wide, tall, shade in ((14, 20, 220), (14, 40, 30), (30, 60, 40), (40, 120, 120), (90, 200, 200)):     # (cm; the last one is a closed door)
+            self.room.thing = (-4, 110, wide, tall, shade)
+            bob, guide = Robot(self.room), self.guide()
+            self.drive(bob, guide)
+            self.assertIn(guide.trouble, ("blocked", "lost"), (wide, tall))
+            self.assertLess(bob.z, 85, (wide, tall))
+            self.room.thing = None                                            # and goes on when it has been taken away
+            for _ in range(8):
+                bob.pass_time(0.2)
+                guide.see(bob.picture(), bob.t)
+            self.assertEqual(guide.trouble, "", (wide, tall))
+
+    def test_what_has_been_covered_up_counts_as_new(self):
+        """A wide plain thing close by shows nothing at all, but what was there is gone."""
+        x, z = self.went[40]
+        facing = float(np.interp(8, self.route.seconds, self.route.heading))
+        here = self.eye.see(self.room.picture(x, z, facing))
+        off, alike = self.eye.compare(here, self.route.views)
+        k = int(np.argmax(alike))
+        near = slice(max(0, k - 1), k + 4)
+        plain = here.flat.copy()
+        plain[20:, self.eye.columns // 2 - 30:self.eye.columns // 2 + 30] = 0.0
+        news = lambda flat: self.eye.news(retrace.View(flat, here.waves, here.sums), self.route.views[near], off[near])
+        self.assertLess(news(here.flat), Retracer.NEW / 2)
+        self.assertGreater(news(plain), Retracer.NEW * 2)
+
+    def test_he_stops_when_he_is_not_getting_anywhere(self):
+        bob, guide = Robot(self.room, z=20), self.guide()
+        for n in range(20):
+            guide.see(bob.picture(), n * 0.2, 0.6, 0.6)                       # the wheels are on, but the picture stays the same
+            if guide.stuck:
+                break
+        self.assertEqual(guide.trouble, "stuck")
+        self.assertLessEqual(n * 0.2, 2.0)
+        for n in range(n + 1, n + 12):
+            guide.see(bob.picture(), n * 0.2)                                 # and standing still on purpose is fine
+        self.assertEqual(guide.trouble, "")
+
+    def test_carried_somewhere_else_he_is_lost_until_he_finds_himself(self):
+        bob, guide = Robot(self.room), self.guide()
+        for n in range(5):
+            guide.see(bob.picture(), n * 0.2)
+        self.assertLess(guide.at, 3)
+        bob.x, bob.z = self.went[50]
+        said = []
+        for n in range(5, 20):
+            guide.see(bob.picture(), n * 0.2)
+            said.append(guide.trouble)
+        self.assertIn("lost", said)
+        self.assertEqual(guide.trouble, "")
+        self.assertAlmostEqual(guide.route.seconds[round(guide.at)], self.rows[50]["t"], delta=1.5)
+
+    def test_one_bad_picture_is_no_reason_to_stop(self):
+        bob, guide = Robot(self.room), self.guide()
+        for n in range(4):
+            guide.see(bob.picture(), n * 0.2)
+        self.assertFalse(guide.see(b"not a picture", 0.8))
+        self.assertFalse(guide.see(b"", 1.0))
+        dark = cv2.imencode(".jpg", np.zeros((108, 192), np.uint8))[1].tobytes()
+        self.assertTrue(guide.see(dark, 1.2))
+        self.assertEqual(guide.trouble, "")
+        for n in range(7, 12):
+            guide.see(dark, n * 0.2)                                          # but a covered lens is
+        self.assertEqual(guide.trouble, "lost")
+
+    # ---- the route
+    def test_a_pause_in_the_recorded_drive_is_no_part_of_the_way(self):
+        rows = [dict(r, t=r["t"] + (60 if i > 30 else 0)) for i, r in enumerate(self.rows)]
+        route = Route.read(self.eye, self.folder, rows, LEAST)
+        self.assertLess(route.seconds[-1], 16)
+        self.assertAlmostEqual(len(route), len(self.route), delta=1)
+
+    def test_a_long_drive_is_remembered_with_fewer_pictures(self):
+        most, retrace.MOST_VIEWS = retrace.MOST_VIEWS, 10
+        try:
+            self.assertLessEqual(len(Route.read(self.eye, self.folder, self.rows, LEAST)), 12)
+        finally:
+            retrace.MOST_VIEWS = most
+
+    def test_too_short_to_follow(self):
+        with self.assertRaisesRegex(ValueError, "too short"):
+            Retracer(self.eye, Route.read(self.eye, self.folder, self.rows[:3], LEAST), Wheels(LEAST, 0.8))
+
+
+@unittest.skipUnless(HAVE_CV2, "needs OpenCV")
+class TheWheels(unittest.TestCase):
+    def test_the_difference_asked_for_and_never_backward_or_too_fast(self):
+        rng = np.random.default_rng(1)
+        for _ in range(2000):
+            w = Wheels(float(rng.uniform(0, 0.7)), float(rng.uniform(0.2, 1)))
+            pace, asked = float(rng.uniform(0.2, 1)), float(rng.uniform(-1.5, 1.5))
+            left, right = w.steer(pace, asked)
+            self.assertTrue(0 <= left <= 1 and 0 <= right <= 1, (left, right))
+            got, most = w.power(right) - w.power(left), w.power(1.0)
+            if abs(asked) <= most - w.least:                                  # everything that can be had with both wheels turning
+                self.assertAlmostEqual(got, asked, delta=0.02)
+            self.assertGreaterEqual(got * asked, -1e-9)                       # and never the wrong way
+
+    def test_it_is_the_power_bobs_motors_really_get(self):
+        from types import SimpleNamespace
+        import hardware
+        for speed in (0.1, 0.5, 1.0):
+            got = []
+            motor = hardware.DcMotor.__new__(hardware.DcMotor)
+            motor._cfg, motor._trim_key, motor._invert, motor.back, motor._value, motor._dir = SimpleNamespace(dc_min_duty=0.45, dc_brake=False), "x", False, False, None, 0
+            motor._pwm, motor._in1, motor._in2 = SimpleNamespace(set=got.append), SimpleNamespace(value=0), SimpleNamespace(value=0)
+            motor.value = speed * 0.8                                         # (Drive takes the speed cap off first)
+            self.assertAlmostEqual(got[-1], Wheels(0.45, 0.8).power(speed))
+
+
+class TheRows(unittest.TestCase):
+    def test_the_speed_cap_of_the_recorded_drive_is_kept(self):
+        with tempfile.TemporaryDirectory() as d:
+            rows = [{"t": 0, "left": 1, "right": 1, "file": "000001.jpg", **cap} for cap in ({"cap": 0.5}, {}, {"cap": None}, {"cap": "x"})]
+            (Path(d) / "frames.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+            self.assertEqual([r["cap"] for r in routes.read_frames(Path(d))], [0.5, 1.0, 1.0])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -33,8 +33,7 @@ a console can start it: not the app, and not Claude.
 
 ## Recording a drive
 
-Bob can keep pictures together with how he was being steered. That is what a self-driving model learns from (planned for 27.0), and it is handy for
-looking back at a drive.
+Bob can keep pictures together with how he was being steered. Self-driving follows such a drive (manual 37), and it is handy for looking back at one.
 
 ```
 /record on          record for 5 minutes
@@ -61,7 +60,7 @@ To copy recordings to another computer, run this on that computer (with Bob's ad
 rsync -av adam@BOB:bob/recordings/ ./bob-recordings/
 ```
 
-**What is in a recording:** `info.json` (when, how long, why it ended), the pictures, and `frames.jsonl` with one line per picture:
+**What is in a recording:** `info.json` (when, how long, why it ended, what the camera sees and the least power the motors need), the pictures, and `frames.jsonl` with one line per picture:
 
 | Field | Meaning |
 |---|---|
@@ -69,8 +68,9 @@ rsync -av adam@BOB:bob/recordings/ ./bob-recordings/
 | `file` | the picture |
 | `left`, `right`, `strafe` | what the wheels were told, -1 to 1, before the speed cap |
 | `cap` | the speed cap at that moment |
-| `by` | who was steering: `hand`, `claude`, `follow`, `goto`, `dance`... (empty = rolling to a stop) |
+| `by` | who was steering: `hand`, `self` (he drove himself, manual 37), `claude`, `follow`, `goto`, `dance`... (empty = rolling to a stop) |
 | `dist` | the distance sensor in cm, or `null` |
+| `suggested` | only while self-driving is on: how it would steer, and for Memory also where he thought he was and why he would stop |
 
 For teaching a model, use your own driving (`"by": "hand"`): slow, smooth, several times along the same route, in different light.
 

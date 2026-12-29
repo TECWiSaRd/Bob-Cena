@@ -10,6 +10,9 @@ let go (it happened, on a phone using mobile data, in December 2026). So every m
 
 A move is obeyed only if it is newer than everything already seen from that device and was sent less than MAX_AGE_S ago. A stop is always
 obeyed, however old it is and whatever is wrong with it, and it also cancels every move sent before it that has yet to arrive.
+
+A move can also say "self" instead of speeds: somebody is holding the button that lets Bob drive himself (selfdrive.py). It is a move like any
+other here, so the same rules decide whether it counts, and it lasts just as short.
 """
 from __future__ import annotations
 
@@ -124,9 +127,28 @@ def wheels(body: dict) -> tuple[float, float] | None:
 def handle(order: DriveOrder, controller, who: str, by: str | None, body: dict) -> dict | None:
     """One drive message from the app or the dashboard: `who` is the device (or dashboard person) it came from and `by` is who is driving, for
     their profile. Returns the reply, or None for a message that makes no sense."""
+    if body.get("self") is not None:
+        return himself(order, controller, who, by, body)
     speeds = wheels(body)
     if speeds is None:
         return None
     if speeds == (0.0, 0.0):
-        return order.stop(who, body, controller.drive.stop)
+        return order.stop(who, body, lambda: halt(controller, who))
     return order.move(who, body, lambda: controller.manual(*speeds, MOVE_S, by=by))
+
+
+def halt(controller, who: str) -> None:
+    """Stop the wheels, and let go of the button for everybody: he doesn't drive on by himself after a stop, whoever sent it."""
+    controller.drive.stop()
+    if (sd := getattr(controller, "selfdrive", None)) is not None:
+        sd.let_go("somebody stopped him", who)
+
+
+def himself(order: DriveOrder, controller, who: str, by: str | None, body: dict) -> dict | None:
+    """The button "Hold to let him drive": {"self": which press it is}. If he stops by himself, the reply says why in "over", and that press doesn't
+    count any more."""
+    press, why = body["self"], []
+    if isinstance(press, bool) or not isinstance(press, int) or press < 0:
+        return None
+    reply = order.move(who, body, lambda: why.append(controller.self_move(who, body["s"], press, MOVE_S, by=by)) or "")
+    return {**reply, "over": why[0]} if why and why[0] else reply

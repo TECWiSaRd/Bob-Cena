@@ -111,7 +111,7 @@ Commands (text without a leading / is said to Bob; /ask TEXT makes him answer no
   /routines             things Bob does at set times: /routine add NAME at 07:30 weekdays do say good morning; music play (owner; manual 36)
   /history [words]      what happened: routines, profile changes, devices, tablet PINs, owner commands, emergency stops (owner; manual 36)
   /record on [minutes]  keep pictures together with the steering, for a self-driving model (owner; anyone can /record off). manual 35
-  /selfdrive            another computer suggests how to steer, on a route you recorded; it can't move him (on|off, model, route). manual 37
+  /selfdrive            along a way you recorded: says how to steer, or drives while you hold the button in the app (on|off, model, route). manual 37
   /color follow COLOR   drive toward that colour until stopped (/color follow off, /stop, /estop); /color alone just looks
   /follow [seconds]     follow the nearest face (default 30 s); /follow off stops it
   /find [seconds]       turn slowly on the spot until a face is seen, then say so (/find off stops)
@@ -282,15 +282,21 @@ class Controller:
         self.routines = Routines(cfg.routines, BASE / "routines.json", run_command=lambda line: self.handle(line))
         log.info("%s", self.routines.problem or self.routines.load())
         self.wheel_test = WheelTest(cfg, self.drive, say=lambda text: self.background(self.audio.say, text))
-        self._last_manual = float("-inf")
+        self._last_manual = self._last_himself = float("-inf")
+        self._stops_then = 0                       # drive.stops when he last drove himself
         self.recorder = None
-        self.selfdrive = SelfDrive(cfg.selfdrive, BASE / "recordings") if cfg.selfdrive.enabled else None     # (it is never given the wheels)
+        self.selfdrive = None
+        if cfg.selfdrive.enabled:                      # (it is never given the wheels, only what they are doing: see self_move)
+            self.selfdrive = SelfDrive(cfg.selfdrive, BASE / "recordings", wheels=self._wheels_now, fov=cfg.camera.fov_deg,
+                                       picture=lambda: self.stream.hub.get() if self.stream else self.camera.capture_jpeg(),
+                                       on_event=lambda **kw: self.timeline.record("self_drive", **kw))
         if cfg.record.enabled:
             self.recorder = DriveRecorder(cfg.record, BASE / "recordings", self.drive,
                                           picture=lambda: self.stream.hub.get() if self.stream else self.camera.capture_jpeg(),
                                           camera_on=lambda: self.camera.enabled, steering=self._steering,
                                           distance=lambda: self.ranger.distance_cm if self.ranger.enabled else None,
                                           suggestion=lambda: self.selfdrive.current() if self.selfdrive else None,
+                                          notes=lambda: {"fov_deg": cfg.camera.fov_deg, "least_power": self._wheels_now()[2]},
                                           on_end=lambda result: self.timeline.record("recording", result=result))
         if cfg.colors.enabled:
             try:
@@ -605,13 +611,23 @@ class Controller:
     def _steering(self) -> str:
         """Who is moving the wheels right now, for the drive recorder."""
         if time.monotonic() - self._last_manual < 1.0:
-            return "hand"
+            return "self" if self._last_himself >= self._last_manual else "hand"
+        return self._busy_with() or ("claude" if self.controls.auto or self.controls.busy else "other")
+
+    def _busy_with(self) -> str:
+        """The thing that steers him by itself right now, if there is one."""
         for name, thing in (("calibrate", self.calibrating), ("test", self.wheel_test.active), ("dance", self.dancer is not None and self.dancer.active),
                             ("color", self.color_follower is not None and self.color_follower.active), ("follow", self.follower.active),
                             ("goto", self.home.goer is not None and self.home.goer.active)):
             if thing:
                 return name
-        return "claude" if self.controls.auto or self.controls.busy else "other"
+        return ""
+
+    def _wheels_now(self) -> tuple[float, float, float, float]:
+        """For self-driving to look at: what the wheels were told (left, right), the least power that turns them, and the speed cap."""
+        d = self.drive
+        left, right = d.command[:2] if d.moving else (0.0, 0.0)
+        return left, right, d.cfg.dc_min_duty if d.cfg.type == "dc" else 0.0, d.speed_cap
 
     def routine_command(self, arg: str, by: str | None) -> str:
         """/routines, /routine add ..., /routine on|off|test|run|delete NAME (manual 36). Owner only; nothing here moves Bob."""
@@ -719,38 +735,45 @@ class Controller:
                 "Anyone in view is in the pictures, so tell them. /record off stops it")
 
     def selfdrive_command(self, words: list[str], owner: bool, by: str | None) -> str:
-        """/selfdrive: another computer suggests how to steer (manual 37). It can't move him. Only the owner sets it up; anyone may switch it off."""
+        """/selfdrive: along a way he was driven once (manual 37). Only the owner sets it up; anyone may switch it off. Nothing here moves him: that takes
+        somebody who holds the button in the app (self_move)."""
         sd = self.selfdrive
         if sd is None:
-            return "self-driving suggestions are off ([selfdrive] enabled in config.local.toml, then restart; manual 37)"
+            return "self-driving is off ([selfdrive] enabled in config.local.toml, then restart; manual 37)"
         word = words[0] if words else ""
         if word in ("off", "stop"):
+            held = sd.holding()
             sd.stop()
-            return "self-driving suggestions are off"
+            if held:
+                self.drive.stop()
+            return "self-driving is off"
         if not word:
             return sd.describe()
         if not owner:
             return "only the owner can set up self-driving (anyone can switch it off: /selfdrive off)"
         if word == "on" and len(words) == 1:
             err = sd.start()
-            return f"can't start: {err}" if err else \
-                (f"{DRIVE_MODELS[sd.model]} is suggesting how to steer, and can't move him" if sd.connected() else
-                 "on, but no driving computer is connected yet: start the driver program there (manual 37)")
+            if err:
+                return f"can't start: {err}"
+            if sd.may_steer():
+                return "on: hold the button on the app's Drive page to let him drive, and stay next to him"
+            return (f"{DRIVE_MODELS[sd.model]} says how it would steer, and can't move him" if sd.model == "memory" or sd.connected() else
+                    "on, but no driving computer is connected yet: start the driver program there (manual 37)")
         if word == "model" and len(words) == 1:
-            return f"{DRIVE_MODELS[sd.model]} (/selfdrive model gnm|vint)"
+            return f"{DRIVE_MODELS[sd.model]} (/selfdrive model {'|'.join(DRIVE_MODELS)})"
         if word == "model" and len(words) == 2:
             if words[1] not in DRIVE_MODELS:
                 return f"pick one of: {', '.join(DRIVE_MODELS)}"
             self.set_command(f"selfdrive.model {words[1]}", "owner")
-            return f"{DRIVE_MODELS[sd.model]} will suggest from now on"
+            return f"{DRIVE_MODELS[sd.model]} from now on"
         if word == "route" and len(words) == 2:
             if words[1] in ("none", "off"):
                 sd.forget_route()
-                return "no route, and suggestions are off"
+                return "no route, and self-driving is off"
             err = sd.set_route(words[1])
-            return f"can't use that: {err}" if err else \
-                f"route {sd.route}: {sd.state()['pictures']} pictures. While it is on, the driving computer gets them and what the camera sees"
-        return "usage: /selfdrive | on | off | model gnm|vint | route NAME|none"
+            return f"can't use that: {err}" if err else f"route {sd.route}: {sd.state()['pictures']} pictures" + \
+                ("" if sd.model == "memory" else ". While it is on, the driving computer gets them and what the camera sees")
+        return f"usage: /selfdrive | on | off | model {'|'.join(DRIVE_MODELS)} | route NAME|none"
 
     def dance_command(self, words: list[str]) -> str:
         """/dance [party|wiggle|spin|steps] [seconds]: a little dance that keeps him roughly in one spot. /dance off stops it."""
@@ -852,7 +875,7 @@ class Controller:
                 return "only the owner can pair a driving computer"
             code = stream.pairing.new_code(by or "the console", driver=True)
             return (f"Pairing code for a DRIVING COMPUTER: {show_code(code)}\n  Good for 5 minutes, one computer. There, run: python -m driver pair "
-                    f"{host}.local:{port}\n  It will be able to see the camera while /selfdrive is on, and to suggest steering. Nothing else")
+                    f"{host}.local:{port}\n  While /selfdrive is on with GNM or ViNT, it can see the camera and suggest steering. Nothing else")
         try:
             me = self.identity.resolve(by) if by else self.identity.resolve(self.identity.owner)
             target = self.identity.resolve(name) if name.strip() else me
@@ -1293,6 +1316,10 @@ class Controller:
         self.usb.stop()
         self.follower.stop("shutting down")
         self.stop_color_follow("shutting down")
+        if self.selfdrive is not None:
+            self.selfdrive.stop()
+            if self.selfdrive.memory is not None:
+                self.selfdrive.memory.close()
         self.routines.stop()
         if self.recorder is not None:
             self.recorder.stop("Bob was shutting down")
@@ -1372,6 +1399,8 @@ class Controller:
         self.follower.stop("emergency stop")
         self.stop_color_follow("emergency stop")
         self.drive.emergency_stop()
+        if self.selfdrive is not None:
+            self.selfdrive.let_go("emergency stop")            # so he stays where he is after /clear, even with a thumb still on the button
         self.controls.auto = False
         self.controls.stop_gen += 1
         self.drive_mode = False
@@ -1406,8 +1435,53 @@ class Controller:
             + (" | SIM" if self.drive.sim else "")
         )
 
-    def manual(self, left: float, right: float, seconds: float, blocking: bool = False, strafe: float = 0.0, by: str | None = None) -> str:
-        """A move by hand. `by` is who asked (None = the owner at the console): their profile may forbid driving or lower the top speed."""
+    def self_move(self, who: str, run: str, press: int, seconds: float, by: str | None = None) -> str:
+        """Somebody is holding "Hold to let him drive" in the app (manual 37): he goes on along his route for a moment. Returns "", or why he stops;
+        then that press is over, and they have to let go and press again.
+
+        This is the ONLY way from self-driving to the wheels. driveorder.py calls it, so a message that is late, or older than a stop, never gets here;
+        and manual() puts the same limits on it as on a move by hand: emergency stop, profile, speed and distance sensor."""
+        sd, drive = self.selfdrive, self.drive
+        if sd is None:
+            return "self-driving is off in his settings (manual 37)"
+        profile = self.profiles.for_request(by, "owner" if by is None else "dashboard")
+        stops = drive.stops
+        why, going = self._not_by_himself(profile), sd.held(who, run, press)
+        if not why and going:                                  # the distance sensor cut the last moment short, or a stop came from anywhere at all:
+            why = drive.stop_reason or ("somebody stopped him" if stops != self._stops_then else "")     # a voice, /pause, Bluetooth, the console...
+        speeds, why = sd.along(who, run, press, drive.speed_cap * profile.speed_scale(drive.speed_cap), refuse=why, by=by)
+        if speeds is None:
+            if going:                                          # (if not, somebody else may be driving by now)
+                drive.stop()
+            return why
+        self._stops_then = stops
+        self.manual(*speeds, seconds, by=by, himself=True)
+        if drive.stops != stops:                               # it came at this very moment: the stop wins
+            why = "somebody stopped him"
+        elif not drive.moving:
+            why = drive.stop_reason or "the wheels wouldn't start"
+        if why:
+            drive.stop()
+            sd.let_go(why)
+        return why
+
+    def _not_by_himself(self, profile) -> str:
+        """Why he may not drive himself at this moment, or "". Asked again for every message, so any of these stops him at once."""
+        c = self.controls
+        if self.drive.estop.is_set():
+            return "the emergency stop is on"
+        if not profile.allows("drive"):
+            return f"driving isn't allowed for {profile.name} (their profile, manual 32)"
+        if not c.motion_enabled:
+            return "moving is switched off (/motion on)"
+        if c.auto or c.busy:
+            return "Claude is awake, and two can't steer at once: switch AI thinking off first"
+        return f"he is busy with something else ({name})" if (name := self._busy_with()) else ""
+
+    def manual(self, left: float, right: float, seconds: float, blocking: bool = False, strafe: float = 0.0, by: str | None = None,
+               himself: bool = False) -> str:
+        """A move by hand. `by` is who asked (None = the owner at the console): their profile may forbid driving or lower the top speed.
+        `himself`: they are only holding the button, and he steers (self_move)."""
         if self.drive.estop.is_set():
             return "E-stop active - /clear first"
         profile = self.profiles.for_request(by, "owner" if by is None else "dashboard")
@@ -1424,8 +1498,12 @@ class Controller:
             return 'this robot can\'t move sideways: set drive_style = "mecanum" for four mecanum wheels (manual 29)'
         if self.wheel_test.active:
             self.wheel_test.stop("someone took over the driving")
+        if not himself and self.selfdrive is not None:
+            self.selfdrive.let_go("somebody took over the driving")
         now = self._last_manual = time.monotonic()
-        if now - self._last_manual_event > 2.0:   # a held key sends many moves a second: note the start of each burst
+        if himself:
+            self._last_himself = now               # (selfdrive.py notes when he starts and why he stops)
+        elif now - self._last_manual_event > 2.0:   # a held key sends many moves a second: note the start of each burst
             self._last_manual_event = now
             self.timeline.record("manual_move", left=round(left, 2), right=round(right, 2), seconds=round(seconds, 2), by=by,
                                  **({"strafe": round(strafe, 2)} if strafe else {}))

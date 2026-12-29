@@ -671,7 +671,8 @@ def _set_pin(h, server, person: str | None):
 
 def _driving_computer(h, server, c, who: str, path: str, method: str, query):
     """Everything a driving computer may do (selfdrive.py, manual 37): read what it should suggest for, fetch the camera's picture and the route
-    while the owner has it switched on, and send a suggestion. Nothing here moves Bob, and nothing else is answered."""
+    while the owner has it switched on, and send a suggestion. Nothing here moves Bob (he drives himself by his own memory only), and nothing else is
+    answered."""
     sd = getattr(c, "selfdrive", None)
     if path == "/unpair" and method == "POST":
         h.close_connection = True
@@ -686,7 +687,7 @@ def _driving_computer(h, server, c, who: str, path: str, method: str, query):
     if path == "/driver" and method == "GET":
         return h._json(sd.state())
     if path == "/driver/picture" and method == "GET":
-        if not sd.on:
+        if not sd.wants_computer():                                          # (nor while Bob does it himself: then nobody else needs to look)
             return h._json({"error": "off"}, 409)
         stamp = sd.stamp()                                                   # before the picture, so it never looks newer than it is
         frame = server.hub.get()

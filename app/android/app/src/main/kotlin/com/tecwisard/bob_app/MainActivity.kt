@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.view.WindowManager
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -13,6 +14,13 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // While "Hold to let him drive" is held: a thumb that lies still doesn't count as using the phone, and Bob stops when its screen goes off.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "bob/screen")
+            .setMethodCallHandler { call, result ->
+                val keepOn = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                if (call.arguments == true) window.addFlags(keepOn) else window.clearFlags(keepOn)
+                result.success(null)
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "bob/installer")
             .setMethodCallHandler { call, result ->
                 if (call.method != "installApk") {

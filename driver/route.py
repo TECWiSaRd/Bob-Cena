@@ -25,8 +25,8 @@ def read_frames(folder: Path) -> list[dict]:
     for line in (Path(folder) / "frames.jsonl").read_text().splitlines():
         try:
             row = json.loads(line)
-            row["t"], row["left"], row["right"] = float(row["t"]), float(row["left"]), float(row["right"])
-            if PICTURE.fullmatch(row["file"]) and all(map(math.isfinite, (row["t"], row["left"], row["right"]))):
+            row["t"], row["left"], row["right"], row["cap"] = float(row["t"]), float(row["left"]), float(row["right"]), float(row.get("cap") or 1.0)
+            if PICTURE.fullmatch(row["file"]) and all(map(math.isfinite, (row["t"], row["left"], row["right"], row["cap"]))):
                 rows.append(row)
         except (ValueError, KeyError, TypeError):
             continue

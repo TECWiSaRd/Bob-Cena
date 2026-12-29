@@ -266,6 +266,18 @@ See [Shared console](20-shared-console.md).
 | `deny` | `["quit"]` | commands only the owner (the account Bob runs as) may run |
 | `max_clients` | 4 | how many people may be attached at once |
 
+## `[selfdrive]`: driving a way he was shown
+
+See [manual 37](37-self-driving.md).
+
+| Setting | Default | What it does |
+|---|---|---|
+| `enabled` | false | allow `/selfdrive`: something looks through the camera and says how to steer along a way you recorded |
+| `model` | `"memory"` | `"memory"` (Bob himself), or `"gnm"` or `"vint"` on another computer. Live: the app, or `/selfdrive model` |
+| `steer` | false | with `"memory"`: he really drives, for as long as somebody holds the button in the app and stays next to him |
+| `pace` | 0.6 | how fast then, as a part of the speed cap (0.2 to 1) |
+| `expire_s` | 0.8 | what was said counts for this many seconds after its picture was taken |
+
 ## `[index]`: search index
 
 See [Memory and people](14-memory-and-people.md).

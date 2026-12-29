@@ -8,19 +8,21 @@ from pathlib import Path
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m driver", description="Suggests to Bob how to steer. It can't move him.")
+    ap = argparse.ArgumentParser(prog="python -m driver", description="Suggests to Bob how to steer, with GNM or ViNT. It can't move him.")
     sub = ap.add_subparsers(dest="what", required=True)
     sub.add_parser("get-models", help="download GNM and ViNT")
     p = sub.add_parser("pair", help="connect this computer to Bob, once (type /pair driver on Bob for the code)")
     p.add_argument("address", help="Bob's address, like bob.local:8443 or his Tailscale address")
     p.add_argument("--name", default=socket.gethostname().split(".")[0])
-    for name, text in (("run", "suggest, whenever Bob has it switched on"), ("compare", "see how both models would have driven a recorded drive")):
+    for name, text in (("run", "suggest, whenever Bob has it switched on"), ("compare", "see how Memory, GNM and ViNT would have driven a recorded drive")):
         p = sub.add_parser(name, help=text)
         p.add_argument("--models", type=Path, default=Path(__file__).resolve().parent / "models")
         p.add_argument("--device", choices=("auto", "GPU", "CPU", "onnx"), default="auto")
         if name == "compare":
             p.add_argument("drive", type=Path)
             p.add_argument("route", type=Path, nargs="?")
+            p.add_argument("--fov", type=float, help="for Memory: how many degrees Bob's camera sees from left to right (else the recording's notes)")
+            p.add_argument("--least", type=float, help="for Memory: his lowest motor power, dc_min_duty (else the recording's notes)")
     a = ap.parse_args(argv)
     from .link import Link, LinkError, split_address
     try:
@@ -38,11 +40,17 @@ def main(argv: list[str] | None = None) -> int:
             link = Link.load() if a.what == "run" else None
             for name in NAMES:
                 print(f"getting {NAMES[name]} ready (the first time can take some minutes)...", flush=True)
-                models[name] = Model(name, a.models, a.device)
+                try:
+                    models[name] = Model(name, a.models, a.device)
+                except (FileNotFoundError, RuntimeError) as e:
+                    if a.what == "run":
+                        raise
+                    print(f"{e}. Going on without it.")
             if a.what == "compare":
                 from .compare import compare, table
                 route = a.route or a.drive
-                print(table([compare(a.drive, route, m) for m in models.values()], a.drive.resolve() == route.resolve()))
+                print(table([compare(a.drive, route, m, fov=a.fov, least=a.least) for m in ("memory", *models.values())],
+                            a.drive.resolve() == route.resolve()))
             else:
                 from .run import Driver
                 Driver(link, models, say=lambda text: print(text, flush=True)).forever()

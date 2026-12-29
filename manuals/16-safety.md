@@ -14,6 +14,7 @@ manual gathers every safety feature in one place, and gives a checklist for runn
 | **EMERGENCY STOP** button | phone dashboard | same as Space | needs the dashboard set up |
 | Physical button | on Bob (optional) | same as Space | wire one to GPIO26 ([manual 01](01-hardware-and-wiring.md)) |
 | `/pause` | console or dashboard | Claude's thinking, the current request, the wheels, following | not a lock: you can still drive by hand |
+| Let go of **Hold to let him drive** | app | Bob driving himself ([manual 37](37-self-driving.md)) | any other stop ends it too, and he never sets off again by himself |
 | Say "stop" | microphone | the wheels, following, the AI | **only works while he's standing still** |
 | `/shutdown` then `/shutdown confirm` | console, shared console, dashboard button | everything: Bob quits cleanly and the Pi powers off. **It cannot be switched back on from a distance** | two steps, by the same person |
 | Pull the motor battery | on Bob | all motor power | the last resort; always works |
@@ -42,6 +43,7 @@ These work whatever Claude decides. He can't switch them off.
 | **Obstacle reflex** | with the distance sensor, refuses or stops forward moves inside 15 cm |
 | **Follow-me limits** | never reverses blindly; won't close in inside 40 cm; each steering command expires within half a second |
 | **App and dashboard drive pulses** | each lasts under half a second, so losing signal stops the wheels; one that arrives late (over 0.7 seconds old) or after a newer one is ignored, so a slow connection can't keep him moving after you let go |
+| **Driving himself** | off by default; only along a way you drove once, only while somebody holds the button, and only for under half a second at a time |
 | **Clean shutdown** | quitting, crashing or stopping the service stops the wheels and switches off the motor driver |
 | **API outage** | if the internet drops, Bob stops the wheels before retrying |
 | **Untrusted text** | song titles and messages from John are passed to Claude as information, never instructions |
@@ -52,6 +54,7 @@ These work whatever Claude decides. He can't switch them off.
 - **The distance sensor, for everything.** It sees a narrow cone straight ahead. It misses thin legs, soft
   fabric, angled surfaces, and it can't see drops (stairs, table edges).
 - **The camera, for drops.** It points forward, so it barely sees the floor right in front of him.
+- **Bob, to notice what is in his way when he drives himself.** He can miss low things. Whoever holds the button watches the floor.
 - **Claude, to always be right.** He's told to be careful, but AI models can misjudge distances or misread a
   scene. That's why the hard limits above exist.
 

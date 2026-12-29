@@ -259,9 +259,11 @@ max_mb = 2000              # all recordings together; he stops when they reach t
 keep_free_mb = 1000        # and when the memory card has less than this left
 
 [selfdrive]
-enabled = false            # true = allow /selfdrive: a driving computer looks through the camera and suggests how to steer (manual 37). It can't move him
-model = "gnm"              # "gnm" (light and quick) or "vint" (slower). Live: /selfdrive model vint, or the switch in the app
-expire_s = 0.8             # a suggestion counts for this long after its picture was taken
+enabled = false            # true = allow /selfdrive: something looks through the camera and says how to steer along a way you recorded (manual 37)
+model = "memory"           # "memory" (Bob himself), or "gnm" or "vint" on a driving computer. Live: /selfdrive model vint, or the switch in the app
+steer = false              # true = with "memory", he really drives, for as long as somebody holds the button in the app and stays next to him
+pace = 0.6                 # how fast then, as a part of the speed cap (0.2 to 1)
+expire_s = 0.8             # what was said counts for this long after its picture was taken
 
 [routines]
 enabled = true             # run the routines you set up (/routine add, or Manage Bob in the app; manual 36). There are none until you add one

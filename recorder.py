@@ -5,10 +5,10 @@ the app), and it ends by itself. While it runs, every app shows it, and ANYONE c
 tool for it. Nothing leaves the Pi unless the owner copies it.
 
 A recording is a folder in recordings/, named after when it started:
-    info.json       what was recorded, with which settings, and why it ended
+    info.json       what was recorded, with which settings ("fov_deg" of the camera and "least_power" of the motors), and why it ended
     frames.jsonl    one line per picture: {"t": seconds since the start, "file": "000001.jpg", "left", "right", "strafe": what the wheels were told
-                    (-1 to 1, before the speed cap), "cap": the speed cap, "by": "hand", "claude", "follow", "dance"..., "dist": cm or null,
-                    and "suggested": {"model", "left", "right"} while a driving computer suggests (selfdrive.py)}
+                    (-1 to 1, before the speed cap), "cap": the speed cap, "by": "hand", "self", "claude", "follow", "dance"..., "dist": cm or null,
+                    and "suggested": what self-driving said (selfdrive.py): {"model", "left", "right"}, and for memory where he thought he was}
     000001.jpg ...
 Pictures are kept only while he moves (and for a moment after), because standing still teaches nothing and fills the card.
 """
@@ -43,10 +43,11 @@ def folder_size(path: Path) -> int:
 
 class DriveRecorder:
     def __init__(self, cfg, folder: Path, drive, picture, camera_on=lambda: True, steering=lambda: "", distance=lambda: None, on_end=None, suggestion=lambda: None,
-                 clock=time.monotonic, sleep=time.sleep, free=lambda p: shutil.disk_usage(p).free):
+                 notes=lambda: {}, clock=time.monotonic, sleep=time.sleep, free=lambda p: shutil.disk_usage(p).free):
         self.cfg, self.folder, self.drive = cfg, Path(folder), drive
         self._picture, self._camera_on, self._steering, self._distance = picture, camera_on, steering, distance
         self._suggestion = suggestion             # what a self-driving model would have done (selfdrive.py), kept next to what was done
+        self._notes = notes                       # settings that whoever looks at the pictures later has to know
         self.on_end = on_end                      # called with the result when a recording ends
         self._clock, self._sleep, self._free = clock, sleep, free
         self.active, self.name, self.frames, self.result = False, "", 0, ""
@@ -73,7 +74,7 @@ class DriveRecorder:
                 if problem:
                     return problem
                 path = self._new_folder()
-                self._info(path, {"started": time.strftime("%Y-%m-%d %H:%M:%S"), "fps": self.cfg.fps, "minutes": minutes})
+                self._info(path, {"started": time.strftime("%Y-%m-%d %H:%M:%S"), "fps": self.cfg.fps, "minutes": minutes, **self._notes()})
             except OSError as e:
                 return f"can't write in {self.folder}: {e}"
             self.name, self.frames, self.result, self.active = path.name, 0, "", True
@@ -169,7 +170,7 @@ class DriveRecorder:
                         row = {"t": round(now - t0, 3), "left": round(left, 3), "right": round(right, 3), "strafe": round(strafe, 3),
                                "cap": round(self.drive.speed_cap, 3), "by": self._steering() if moving else "", "dist": self._distance()}
                         if (s := self._suggestion()) is not None:
-                            row["suggested"] = {k: s[k] for k in ("model", "left", "right")}
+                            row["suggested"] = {k: s[k] for k in ("model", "left", "right", "at", "why", "alike", "off", "beside") if k in s}
                         jpeg = self._picture()
                         if jpeg is not None and jpeg is not last_picture:
                             last_picture = jpeg

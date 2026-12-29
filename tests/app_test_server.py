@@ -7,6 +7,7 @@ stdout, one JSON object per line:
     stdin   code     ->  stdout {"code": "K7PQ-2M9X-4TWD"}                  a fresh pairing code
     stdin   handled  ->  stdout {"handled": [["/say hi", "app:Test Mac"]], "moves": [[0.5, 0.5]],
                                       "moved_at": [when each move was obeyed], "clock": the time now}
+    stdin   self-stops WHY   ->  {"ok": true}                          from now on he won't drive himself, and says WHY (nothing = he will)
     stdin   ble-rx HEX ->  stdout {"tx": ["HEX", ...]}                       one radio packet from the app, answered the way Bob's
                                                                             Bluetooth side would (blelink.BleCore on the same device list)
     stdin   profile-file PATH        ->  {"ok": true}                       use this profiles.toml (profiles.Profiles), as Bob would
@@ -41,6 +42,7 @@ class FakeController:
         self.drive = SimpleNamespace(stop=lambda: self.moves.append("stop"), estop=threading.Event(), speed_cap=0.8)
         self.controls = SimpleNamespace(auto=False)
         self.drive_mode = False
+        self.stops_himself = ""                              # why he won't drive himself (Controller.self_move), or ""
 
     def estop(self, source="console"):
         self.moves.append("estop")
@@ -58,6 +60,12 @@ class FakeController:
         self.moves.append([left, right])
         self.moved_at.append(time.monotonic())
         return "moved"
+
+    def self_move(self, who, run, press, seconds, by=None):
+        if not self.stops_himself:
+            self.moves.append(["self", press])
+            self.moved_at.append(time.monotonic())
+        return self.stops_himself
 
 
 def main() -> None:
@@ -113,6 +121,9 @@ def main() -> None:
             print(json.dumps({"ok": True}), flush=True)
         elif word == "handled":
             print(json.dumps({"handled": ctrl.handled, "moves": ctrl.moves, "moved_at": ctrl.moved_at, "clock": time.monotonic()}), flush=True)
+        elif word.startswith("self-stops"):
+            ctrl.stops_himself = word[len("self-stops"):].strip()
+            print(json.dumps({"ok": True}), flush=True)
         elif word == "viewers":
             print(json.dumps({"viewers": srv.clients}), flush=True)
         elif word == "whose-nobodys":                      # a device paired before people were recorded

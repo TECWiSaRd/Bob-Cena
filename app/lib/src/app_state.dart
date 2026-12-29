@@ -851,6 +851,28 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// "Hold to let him drive" is held: he goes on by himself for a moment. Over Wi-Fi only: there he can say why he stops.
+  Future<void> letHimDrive(int press) async {
+    if (!may('drive')) return;
+    noteActivity(); // a long press is use too: a shared tablet must not lock in the middle of it
+    try {
+      await client?.driving.along(press);
+    } on BobApiException catch (e) {
+      if (e.locked) _becameLocked();
+    } catch (_) {}
+  }
+
+  /// It was let go: stop him, every way there is.
+  Future<void> stopHim() async {
+    final link = ble;
+    if (link != null && link.ready) {
+      unawaited(link.drive(0, 0).then((_) {}).catchError((_) {}));
+    }
+    try {
+      await client?.driving.stop();
+    } catch (_) {}
+  }
+
   /// Who is using the app: what they typed, else a guess from the device name ("Adam's Mac"), else nobody.
   String? get userName {
     if (sharedTablet) {
@@ -982,7 +1004,7 @@ class AppState extends ChangeNotifier {
   /// Bob is keeping pictures with the steering (/record): everyone is told, and anyone may stop it.
   bool get recording => status['recording'] == true;
 
-  /// Self-driving suggestions (/selfdrive), or null when this Bob doesn't have them switched on in his settings.
+  /// Self-driving (/selfdrive), or null when this Bob doesn't have it switched on in his settings.
   Map<String, dynamic>? get selfDrive => switch (status['selfdrive']) {
     final Map<dynamic, dynamic> m => m.cast<String, dynamic>(),
     _ => null,

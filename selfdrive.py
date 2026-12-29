@@ -1,19 +1,22 @@
-"""Self-driving, step one: another computer looks through Bob's camera and SUGGESTS how to steer (manual 37).
+"""Self-driving: along a way Bob was driven once, which can be any drive from /record (manual 37).
 
-It cannot move him. Nothing in this file knows the wheels, and nothing that moves them reads a suggestion: they are shown in the app and kept in
-drive recordings, to see how well each model would have done. (A test checks that.)
+Something looks at what the camera sees and says how to steer:
 
-The thinking happens in the `driver` program on a computer with more power than the Pi. It pairs as a "driving computer" (/pair driver), which can
-fetch pictures while this is switched on, read the chosen route, and send suggestions; every other request from it is refused (appapi.py).
+    memory      Bob himself, by comparing it with the pictures of that drive (driver/retrace.py). It needs no other computer.
+    gnm, vint   neural models on another computer, which runs the `driver` program. It pairs as a "driving computer" (/pair driver): it can fetch
+                pictures while one of these two is switched on, read the chosen route and send suggestions, and every other request from it is
+                refused (appapi.py).
 
-Two models can do the job and take the same pictures, so either can be picked while it runs: "gnm" (light and quick) or "vint" (slower, but better
-around furniture in a 2026 test on other robots, arXiv 2603.25937)."""
+They only SAY how, and nothing in this file knows the wheels. The one place that listens is Controller.self_move in bob.py: only to memory, only if
+the owner put `steer = true` under [selfdrive] in his settings, and only for as long as somebody holds the button in the app (SelfDrive.along). The
+app shows what is said, and drive recordings keep it, so it can be compared with how a person drove. (Tests check all of that.)"""
 from __future__ import annotations
 
 import logging
 import math
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from driver import route as routes
@@ -21,23 +24,43 @@ from recorder import NAME
 
 log = logging.getLogger("bob.selfdrive")
 
-MODELS = {"gnm": "GNM", "vint": "ViNT"}
+MODELS = {"memory": "Memory", "gnm": "GNM", "vint": "ViNT"}
+WHY = {"lost": "he doesn't recognise this place", "end": "this is the end of the route", "stuck": "the wheels are on but he isn't getting anywhere",
+       "blocked": "something ahead looks different from the drive he remembers"}
 DRIVER_SEEN_S = 10.0       # a driving computer that asked for something this recently is connected
+HELD_S = 1.5               # a press not heard of for this long is over, so a connection that comes back can't start him again
+
+
+@dataclass
+class Press:
+    """Somebody's thumb on "Hold to let him drive"."""
+    run: str               # which run of their app
+    number: int            # goes up with every press
+    heard: float
+    over: str = ""         # why it doesn't count any more
 
 
 class SelfDrive:
-    def __init__(self, cfg, recordings: Path, clock=time.monotonic):
-        self.cfg, self.recordings, self._clock = cfg, Path(recordings), clock
+    """`picture` and `wheels` are for memory: the newest camera picture, and (left, right, least power, speed cap) of the wheels at this moment, to
+    look at only. Without them there is just the driving computer."""
+
+    def __init__(self, cfg, recordings: Path, clock=time.monotonic, picture=None, wheels=None, fov: float = 87.0, on_event=lambda **kw: None):
+        self.cfg, self.recordings, self._clock, self._on_event = cfg, Path(recordings), clock, on_event
         self._lock = threading.Lock()
         self.on = False                          # always off when Bob starts
-        self.route, self._pictures = "", []
+        self.route, self._pictures, self._way = "", [], None
         self._last: dict | None = None
+        self.note = ""                           # why memory has nothing to say, when it hasn't
         self._driver, self._driver_at = "", float("-inf")
         self._listed, self._listed_at = [], float("-inf")
+        self._presses: dict[str, Press] = {}     # the newest press of each device: one that is over stays over
+        self._holder = ""                        # the device whose press counts
+        self.stopped = ""                        # why he last stopped by himself
+        self.memory = Memory(self, picture, wheels, fov, clock) if picture and wheels else None
 
     @property
     def model(self) -> str:
-        return self.cfg.model if self.cfg.model in MODELS else "gnm"
+        return self.cfg.model if self.cfg.model in MODELS else "memory"
 
     # ---- the owner's side ------------------------------------------------------------------------------------------
     def start(self) -> str | None:
@@ -45,15 +68,19 @@ class SelfDrive:
         with self._lock:
             if not self.route:
                 return "choose a route first: /selfdrive route NAME (any drive from /record)"
-            self.on, self._last = True, None
-        log.info("SELF-DRIVE suggestions on (%s, route %s): suggesting only, the wheels are not connected to it", MODELS[self.model], self.route)
+            self.on, self._last, self.note, self.stopped = True, None, "", ""
+        if self.memory is not None:
+            self.memory.begin()
+        log.info("SELF-DRIVE on (%s, route %s): %s", MODELS[self.model], self.route,
+                 "he drives while somebody holds the button in the app" if self.may_steer() else "it only suggests")
         return None
 
     def stop(self) -> None:
+        self.let_go("self-driving was switched off")
         with self._lock:
             was, self.on, self._last = self.on, False, None
         if was:
-            log.info("SELF-DRIVE suggestions off")
+            log.info("SELF-DRIVE off")
 
     def set_route(self, name: str) -> str | None:
         """Use a recorded drive as the route. Returns what is wrong with it, or None."""
@@ -61,22 +88,23 @@ class SelfDrive:
         if not NAME.fullmatch(name) or folder.is_symlink() or not folder.is_dir():
             return f"there is no recording called {name} (/record lists them)"
         try:
-            rows = routes.pick(routes.read_frames(folder))
+            rows = [r for r in routes.forward(routes.read_frames(folder)) if (folder / r["file"]).is_file() and not (folder / r["file"]).is_symlink()]
         except (OSError, UnicodeDecodeError) as e:
             return f"couldn't read that recording: {e}"
-        pictures = [folder / r["file"] for r in rows if (folder / r["file"]).is_file() and not (folder / r["file"]).is_symlink()]
+        pictures = [folder / r["file"] for r in routes.pick(rows)]
         if len(pictures) < 3:
             return "that drive is too short for a route: a few seconds of driving forward are needed"
         if len(pictures) > routes.LONGEST:
             return f"that drive is too long for a route ({len(pictures)} pictures, the most is {routes.LONGEST})"
+        self.let_go("the route was changed")
         with self._lock:
-            self.route, self._pictures, self._last = name, pictures, None
+            self.route, self._pictures, self._way, self._last, self.stopped = name, pictures, (name, folder, rows), None, ""
         return None
 
     def forget_route(self) -> None:
         self.stop()
         with self._lock:
-            self.route, self._pictures = "", []
+            self.route, self._pictures, self._way = "", [], None
 
     # ---- the driving computer's side -------------------------------------------------------------------------------
     def seen(self, device: str) -> None:
@@ -85,14 +113,18 @@ class SelfDrive:
     def connected(self) -> bool:
         return self._clock() - self._driver_at < DRIVER_SEEN_S
 
+    def wants_computer(self) -> bool:
+        """Is the driving computer the one that looks? Otherwise it gets no pictures."""
+        return self.on and self.model != "memory"
+
     def state(self) -> dict:
         """What the driving computer should be doing."""
         with self._lock:
-            return {"on": self.on, "model": self.model, "route": self.route, "pictures": len(self._pictures)}
+            return {"on": self.wants_computer(), "model": self.model, "route": self.route, "pictures": len(self._pictures)}
 
     def route_picture(self, name: str, n: int) -> bytes | None:
         with self._lock:
-            if not self.on or name != self.route or not 0 <= n < len(self._pictures):
+            if not self.wants_computer() or name != self.route or not 0 <= n < len(self._pictures):
                 return None
             path = self._pictures[n]
         try:
@@ -105,7 +137,8 @@ class SelfDrive:
         return f"{self._clock():.3f}"
 
     def suggest(self, body: dict) -> str | None:
-        """Take a suggestion. Returns why it was left out, or None."""
+        """Take a suggestion from the driving computer. Returns why it was left out, or None. It can never speak for memory, the only one that is
+        listened to when he drives himself."""
         try:
             left, right, taken = float(body["left"]), float(body["right"]), float(body["stamp"])
             at, distance, ms = int(body.get("at", 0)), float(body.get("distance", 0)), float(body.get("ms", 0))
@@ -115,7 +148,7 @@ class SelfDrive:
             return "bad request"
         now = self._clock()
         with self._lock:
-            if not self.on:
+            if not self.wants_computer():
                 return "off"
             if body.get("model") != self.model or body.get("route") != self.route:
                 return "that is not the model or route in use any more"
@@ -128,13 +161,107 @@ class SelfDrive:
                           "arrived": body.get("arrived") is True, "distance": round(distance, 1), "ms": round(ms), "taken": taken}
         return None
 
+    # ---- memory's side ---------------------------------------------------------------------------------------------
+    def way(self) -> tuple[str, Path, list[dict]] | None:
+        """The route for memory to compare with, or None while it isn't wanted."""
+        with self._lock:
+            return self._way if self.on and self.model == "memory" else None
+
+    def remember(self, name: str, said: dict | None, note: str = "") -> None:
+        """What memory says about the newest picture, or (None) why it says nothing."""
+        with self._lock:
+            if self.on and self.model == "memory" and name == self.route:
+                self._last, self.note = None if said is None else {"model": "memory", **said}, note
+
+    def _fresh(self) -> dict | None:
+        s = self._last
+        return None if not self.on or s is None or s["model"] != self.model or self._clock() - s["taken"] > self.cfg.expire_s else s
+
     def current(self) -> dict | None:
         """The suggestion that holds right now, or None: they go stale in a moment, so a lost connection leaves nothing behind."""
         with self._lock:
-            s = self._last
-            if not self.on or s is None or s["model"] != self.model or self._clock() - s["taken"] > self.cfg.expire_s:
-                return None
-            return {k: v for k, v in s.items() if k != "taken"}
+            s = self._fresh()
+            return None if s is None else {k: v for k, v in s.items() if k not in ("taken", "steer")}
+
+    # ---- somebody holds the button -----------------------------------------------------------------------------------
+    def may_steer(self) -> bool:
+        return bool(self.cfg.steer) and self.model == "memory"
+
+    def along(self, who: str, run: str, number: int, cap: float, refuse: str = "", by: str | None = None) -> tuple[tuple[float, float] | None, str]:
+        """A message from somebody who is holding the button: (the wheel speeds to go on with for a moment, ""), or (None, why not).
+
+        `who` is their device, `run` which run of the app, `number` goes up with every press, `cap` is the top speed for this person, and `refuse` a
+        reason from outside. Once he has stopped, that press is over whatever happens next: he never sets off again because something got better while
+        a thumb was still on the button. They let go, and press again."""
+        with self._lock:
+            now, p = self._clock(), self._presses.get(who)
+            begins = p is None or p.run != run or number > p.number
+            if begins:
+                if self._holder == who:
+                    self._end("pressed again")
+                p = self._presses[who] = Press(run, number, now)
+            elif not p.over and now - p.heard > HELD_S:
+                self._end("the connection was gone for a moment", himself=True)
+            if number < p.number or p.over:
+                return None, p.over or "that press is over"
+            p.heard, s = now, self._fresh()
+            why = refuse or self._cannot(s)
+            if why and begins:                   # (somebody else may be holding it too, and go on)
+                p.over = why
+                if not self._going():
+                    self.stopped = why
+                self._tell("not started", why=why, at=(s or {}).get("at", 0), of=(s or {}).get("of", 0))
+            elif why:
+                self._end(why, himself=True)
+            elif begins:
+                self._end("somebody else pressed the button")
+                self._holder, self.stopped = who, ""
+                self._tell("started", by=by, at=s["at"], of=s["of"])
+            return (None, why) if why else (s["steer"](cap), "")
+
+    def _cannot(self, s: dict | None) -> str:
+        if not self.on:
+            return "self-driving is off"
+        if self.model != "memory":
+            return "only Memory can drive him: GNM and ViNT just suggest"
+        if not self.cfg.steer:
+            return "driving himself is off in his settings ([selfdrive] steer, manual 37)"
+        return (self.note or "he can't see anything at the moment") if s is None else WHY.get(s["why"], s["why"])
+
+    def let_go(self, why: str, who: str = "") -> bool:
+        """A stop (from the device `who`), or somebody took over: the press that counted doesn't any more. True if somebody was holding the button."""
+        with self._lock:
+            return self._end("the button was let go" if who and who == self._holder else why)
+
+    def held(self, who: str, run: str, number: int) -> bool:
+        """Is this very press going on already?"""
+        with self._lock:
+            p = self._presses.get(who)
+            return p is not None and (p.run, p.number, p.over) == (run, number, "")
+
+    def holding(self) -> bool:
+        with self._lock:
+            return self._going()
+
+    def _going(self) -> bool:
+        p = self._presses.get(self._holder)
+        return p is not None and not p.over and self._clock() - p.heard < HELD_S
+
+    def _end(self, why: str, himself: bool = False) -> bool:
+        p, self._holder = self._presses.get(self._holder), ""
+        if p is None or p.over:
+            return False
+        p.over = why
+        if himself:
+            self.stopped = why
+        s = self._last or {}
+        self._tell("stopped", why=why, at=s.get("at", 0), of=s.get("of", 0))
+        return True
+
+    def _tell(self, what: str, **kw) -> None:
+        """Into the log and the timeline, from a helper thread: writing a file must never hold up a stop."""
+        log.info("SELF-DRIVE %s at picture %s of %s%s", what, kw["at"], kw["of"], f": {kw['why']}" if "why" in kw else "")
+        threading.Thread(target=self._on_event, kwargs={"action": what, "route": self.route, **kw}, daemon=True).start()
 
     # ---- showing it ------------------------------------------------------------------------------------------------
     def recorded(self) -> list[str]:
@@ -150,21 +277,106 @@ class SelfDrive:
 
     def status(self) -> dict:
         s = self.current()
-        return {"on": self.on, "model": self.model, "models": MODELS, "route": self.route, "routes": self.recorded(), "connected": self.connected(),
+        own = self.model == "memory"
+        return {"on": self.on, "model": self.model, "models": MODELS, "route": self.route, "routes": self.recorded(),
+                "connected": own or self.connected(), "steer": self.may_steer(), "holding": self.holding(), "stopped": self.stopped,
+                "note": (self.note or "waiting for a picture") if own and s is None else "",
                 "suggestion": None if s is None else {**s, "words": words(s)}}
 
     def describe(self) -> str:
-        driver = f"{self._driver} is connected" if self.connected() else "no driving computer is connected (manual 37)"
-        s = self.current()
-        now = ("OFF" if not self.on else "ON, suggesting only") + f"; model {MODELS[self.model]}; route {self.route or 'not chosen'}; {driver}"
+        own, s = self.model == "memory", self.current()
+        driver = "" if own else f"; {self._driver} is connected" if self.connected() else "; no driving computer is connected (manual 37)"
+        now = ("OFF" if not self.on else "ON") + f"; model {MODELS[self.model]}; route {self.route or 'not chosen'}{driver}"
         if s is not None:
-            now += f"\n  {MODELS[s['model']]} suggests: {words(s)} (picture {s['at']} of {s['of']}, {s['ms']} ms)"
-        return now + "\n  (/selfdrive on|off, /selfdrive model gnm|vint, /selfdrive route NAME|none). It can't move him."
+            now += f"\n  {MODELS[s['model']]} says: {words(s)} (picture {s['at']} of {s['of']}, {s['ms']} ms)"
+        elif self.on and own:
+            now += f"\n  Memory says nothing: {self.note or 'waiting for a picture'}"
+        return (now + "\n  " + ("He drives while somebody holds the button in the app" if self.may_steer() else "It can't move him, it only suggests")
+                + ". (/selfdrive on|off, /selfdrive model memory|gnm|vint, /selfdrive route NAME|none)")
+
+
+class Memory:
+    """Looks through Bob's own camera and compares it with the pictures of the route, five times a second while that is switched on."""
+    RATE = 5.0
+
+    def __init__(self, sd: SelfDrive, picture, wheels, fov: float, clock=time.monotonic):
+        self.sd, self._picture, self._wheels, self.fov, self._clock = sd, picture, wheels, fov, clock
+        self.guide, self._name, self._seen = None, "", None
+        self._floor = None                       # what he has learned about how the floor turns him: good for any route
+        self._wake, self._quit = threading.Event(), threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def begin(self) -> None:
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, name="self-drive", daemon=True)
+            self._thread.start()
+        self._wake.set()
+
+    def close(self) -> None:
+        self._quit.set()
+        self._wake.set()
+
+    def _run(self) -> None:
+        due, said = 0.0, ""
+        while not self._quit.is_set():
+            pause = 1.0 / self.RATE
+            try:
+                if not self.step():
+                    pause = 1.0
+                    self._wake.wait(pause)       # (looks again by itself too: the model can be switched from several places)
+                    self._wake.clear()
+                    continue
+            except Exception as e:
+                if said != str(e):               # once, not every time
+                    said = str(e)
+                    (log.warning if isinstance(e, (OSError, ValueError)) else log.exception)("Self-driving by memory failed: %s", e)
+                self.sd.remember(self.sd.route, None, f"it failed: {e}")
+                self.guide, self._name, pause = None, "", 5.0
+            due = max(due + pause, time.monotonic())
+            self._quit.wait(max(0.0, due - time.monotonic()))
+
+    def step(self) -> bool:
+        """One look. False when there is nothing to do."""
+        way = self.sd.way()
+        if way is None:
+            self.guide, self._name, self._seen = None, "", None          # the pictures of the route are forgotten too
+            return False
+        name, folder, rows = way
+        from driver import retrace                                       # (OpenCV takes a moment to load, so only when it is needed)
+        if retrace.np is None:
+            self.sd.remember(name, None, "Memory needs OpenCV, which isn't installed (./install.sh)")
+            return False
+        left, right, least, cap = self._wheels()
+        if self.guide is None or name != self._name:
+            self.sd.remember(name, None, "he is learning the route")
+            eye = retrace.Eye(self.fov)
+            self._floor = self._floor or retrace.Floor()
+            self.guide = retrace.Retracer(eye, retrace.Route.read(eye, folder, rows, least), retrace.Wheels(least, cap), self._floor)
+            self._name = name
+            return True
+        guide, taken, began = self.guide, self._clock(), time.perf_counter()     # (the time from before the picture: never younger than it looks)
+        jpeg = self._picture()
+        if not jpeg:
+            self.sd.remember(name, None, "there is no picture from the camera")
+        elif jpeg is not self._seen:
+            self._seen, guide.wheels = jpeg, retrace.Wheels(least, cap)
+            if guide.see(jpeg, taken, left, right):
+                pace = min(1.0, max(0.2, self.sd.cfg.pace))
+                difference, why = guide.difference(pace), guide.trouble
+                left, right = (0.0, 0.0) if why else guide.wheels.steer(pace, difference)
+                self.sd.remember(name, {
+                    "left": round(float(left), 3), "right": round(float(right), 3), "at": round(float(guide.at)), "of": len(guide.route) - 1,
+                    "arrived": why == "end", "why": why, "alike": round(float(guide.alike), 2), "off": round(float(guide.off), 1),
+                    "beside": round(float(guide.beside), 1), "ms": round(1000 * (time.perf_counter() - began)), "taken": taken,
+                    "steer": lambda cap: tuple(map(float, retrace.Wheels(least, cap).steer(pace, difference)))})
+        return True
 
 
 def words(s: dict) -> str:
     if s["arrived"]:
         return "stop, this is the end of the route"
+    if s.get("why"):
+        return f"stop, {WHY.get(s['why'], s['why'])}"
     if max(s["left"], s["right"]) < 0.05:
         return "stop"
     turn = routes.turn_of(s["left"], s["right"])

@@ -1,0 +1,333 @@
+"""Retracing a drive: going along a way Bob was driven once, by comparing what he sees with the pictures of that drive (manual 37).
+
+Laid out by angle, a picture slides sideways when he turns. Sliding it over a picture of the route therefore says how alike the two places look AND how
+many degrees he is turned away. Near things slide more than far ones when he is beside the line, which says how far. And a piece of the view straight
+ahead that fits nowhere is something that wasn't there before.
+
+It needs no model and no other computer: a picture takes Bob's own Pi 4 about 30 ms. Nothing here can move him, it only says how to steer; selfdrive.py
+decides whether anybody listens."""
+from __future__ import annotations
+
+import math
+from collections import deque
+from dataclasses import dataclass
+from pathlib import Path
+
+try:
+    import cv2
+    import numpy as np
+except ImportError:                          # (a computer without OpenCV can still use the rest)
+    cv2 = np = None
+
+STEP = 0.5                                   # degrees for each column of a laid-out picture
+ROWS, BOTTOM = 60, 0.75                      # its rows, from the top of the picture down to here: the floor at his feet looks the same everywhere
+PLACE, FAR, NEAR = slice(0, 50), slice(0, 40), slice(40, 60)      # the rows that say where he is, the ones above the horizon, the ones below
+EVEN = 9                                     # rows and columns over which light and shade are evened out
+WIDEST = 40.0                                # degrees: turned further than this from the route, he doesn't recognise it
+JUMP = 0.3                                   # less alike than this, two pictures say nothing about the turn between them
+MOST_VIEWS = 600                             # a route is remembered with this many pictures at the most (75 MB)
+
+
+@dataclass
+class View:
+    """A picture, ready to be compared."""
+    flat: "np.ndarray"                       # laid out by angle, light and shade evened out
+    waves: "np.ndarray"                      # the same as waves along each row (sliding is quick that way)
+    sums: dict                               # for each band of rows: the strength of its columns, added up from the left
+
+
+class Eye:
+    """Makes Views of camera pictures. `fov` is how many degrees wide the camera sees."""
+
+    def __init__(self, fov: float):
+        self.fov, self.columns = fov, int(fov / STEP) // 2 * 2
+        self._maps, self._shape = None, None
+        most = int(min(WIDEST / STEP, self.columns * 0.6))
+        s = self._slides = np.arange(-most, most + 1)
+        self._from, self._to = np.maximum(s, 0), self.columns + np.minimum(s, 0)
+
+    def _lay_out(self, shape) -> None:
+        h, w = shape
+        f = (w / 2) / math.tan(math.radians(self.fov / 2))
+        angle = np.radians((np.arange(self.columns) - (self.columns - 1) / 2) * STEP)
+        middle = (h - 1) / 2
+        y = middle + (np.linspace(0, BOTTOM * (h - 1), ROWS)[:, None] - middle) / np.cos(angle)[None]
+        x = np.broadcast_to((w - 1) / 2 + f * np.tan(angle), y.shape)
+        self._maps, self._shape = cv2.convertMaps(x.astype(np.float32), y.astype(np.float32), cv2.CV_16SC2), shape
+
+    def see(self, jpeg: bytes) -> View | None:
+        """None if it isn't a picture."""
+        gray = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_REDUCED_GRAYSCALE_2) if jpeg else None
+        if gray is None:
+            return None
+        if gray.shape != self._shape:
+            self._lay_out(gray.shape)
+        v = cv2.remap(gray, *self._maps, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE).astype(np.float32)
+        size = (2 * EVEN + 1, 2 * EVEN + 1)
+        mean = cv2.blur(v, size, borderType=cv2.BORDER_REPLICATE)
+        spread = np.sqrt(np.maximum(cv2.blur(v * v, size, borderType=cv2.BORDER_REPLICATE) - mean * mean, 0))
+        v = (v - mean) / (spread + 4.0)
+        strength = v * v
+        sums = {band.start * 100 + band.stop: np.concatenate([[0.0], np.cumsum(strength[band].sum(0), dtype=np.float64)]) for band in (PLACE, FAR, NEAR)}
+        return View(v, np.fft.rfft(v, 2 * self.columns, axis=1).astype(np.complex64), sums)
+
+    def compare(self, now: View, others: list[View], band: slice = PLACE):
+        """(degrees he is turned to the left of each, how alike each looks: 1 = the same)"""
+        cross = np.stack([(np.conj(o.waves[band]) * now.waves[band]).sum(0) for o in others])
+        s, key = self._slides, band.start * 100 + band.stop
+        score = np.fft.irfft(cross, 2 * self.columns, axis=1)[:, s]
+        mine = now.sums[key][self._to] - now.sums[key][self._from]
+        theirs = np.stack([o.sums[key][self._to - s] - o.sums[key][self._from - s] for o in others])
+        score = score / np.sqrt(np.maximum(mine * theirs, 1e-6))
+        best, rows = np.argmax(score, axis=1), np.arange(len(others))
+        inner = np.clip(best, 1, len(s) - 2)                                  # the top of the curve lies between two columns
+        a, b, c = score[rows, inner - 1], score[rows, inner], score[rows, inner + 1]
+        bend = a - 2 * b + c
+        part = np.where((bend < 0) & (inner == best), 0.5 * (a - c) / np.where(bend == 0, 1, bend), 0.0)
+        return (s[best] + part) * STEP, score[rows, best]
+
+    PIECE, LOOSE = 20, 34                                                     # columns: a piece is 10 degrees wide, and may slide 17 on its own
+    ROWS_OF_PIECES = ((20, 35), (32, 47), (43, 58))                           # from a little above the horizon down to the floor
+
+    def news(self, now: View, others: list[View], turned) -> float:
+        """How much of the view ahead isn't in these pictures of the route: 0 = nothing. Every small piece of it is looked for near where it should
+        be. One that shows a lot and fits nowhere counts most (so a plain bit of carpet never does), and one that shows nothing where there was
+        something counts too: that has been covered up. `turned`: how far he is turned from each picture."""
+        total, middle = 0.0, self.columns // 2
+        strength = lambda part: float((part * part).mean())
+        for top, bottom in self.ROWS_OF_PIECES:
+            for x in range(middle - 30, middle + 11, 10):
+                piece = now.flat[top:bottom, x:x + self.PIECE]
+                shows, fits, showed = strength(piece), [], []
+                for o, off in zip(others, turned):
+                    there = x - int(round(off / STEP))
+                    left, right = max(0, there - self.LOOSE), min(self.columns, there + self.PIECE + self.LOOSE)
+                    if right - left >= 2 * self.PIECE:                        # (less than that is too little to say)
+                        fits.append(float(cv2.matchTemplate(o.flat[top - 4:min(ROWS, bottom + 4), left:right], piece, cv2.TM_CCOEFF_NORMED).max()))
+                    if 0 <= there <= self.columns - self.PIECE:
+                        showed.append(strength(o.flat[top:bottom, there:there + self.PIECE]))
+                if fits:
+                    total += min(1.5, shows) * min(1.0, 1.0 - max(fits)) ** 3
+                if showed and min(showed) > 2 * shows:
+                    total += 0.1 * min(1.5, min(showed)) * (1.0 - 2 * shows / min(showed)) ** 2
+        return total
+
+
+class Route:
+    """A recorded drive to go along again: views of the way, which way he faced at each (degrees, more = further left), when, and how hard the
+    wheels were pushed."""
+
+    def __init__(self, views: list[View], heading, seconds, power):
+        self.views = views
+        self.heading, self.seconds, self.power = (np.asarray(a, float) for a in (heading, seconds, power))
+
+    def __len__(self) -> int:
+        return len(self.views)
+
+    @classmethod
+    def load(cls, eye: Eye, pictures, every: float = 0.5) -> "Route":
+        """`pictures` gives (JPEG, seconds of driving since the one before, power) for the whole drive; a view is kept about `every` so many seconds."""
+        kept, last, facing, at, since = [], None, 0.0, 0.0, 0.0
+        for jpeg, gap, power in pictures:
+            view = eye.see(jpeg)
+            if view is None:
+                continue
+            at, since = at + gap, since + gap
+            if last is not None:
+                turned, alike = eye.compare(view, [last])
+                if alike[0] > JUMP:
+                    facing += float(turned[0])
+            last, row = view, (view, facing, at, power)
+            if not kept or since >= every - 1e-6:
+                kept.append(row)
+                since = 0.0
+        if kept and kept[-1][0] is not last:
+            kept.append(row)
+        return cls(*([r[i] for r in kept] for i in range(4)))
+
+    @classmethod
+    def read(cls, eye: Eye, folder: Path, rows: list[dict], least: float) -> "Route":
+        """From a recording: its rows as route.forward gives them, and the power that just turns his wheels (dc_min_duty)."""
+        gaps = [min(max(b["t"] - a["t"], 0.0), 0.5) for a, b in zip(rows[:1] + rows, rows)]      # (a pause in the drive is not driving)
+
+        def pictures():
+            for row, gap in zip(rows, gaps):
+                w = Wheels(least, row.get("cap", 1.0))
+                yield (Path(folder) / row["file"]).read_bytes(), gap, max(0.0, (w.power(row["left"]) + w.power(row["right"])) / 2)
+        return cls.load(eye, pictures(), max(0.5, sum(gaps) / MOST_VIEWS))
+
+
+class Wheels:
+    """Wheel speeds (0 to 1, as Drive takes them) and the power they give: a wheel that turns at all gets at least `least` of the motor's power."""
+
+    def __init__(self, least: float, cap: float):
+        self.least, self.cap = min(max(least, 0.0), 0.95), min(max(cap, 0.05), 1.0)
+
+    def power(self, speed: float) -> float:
+        return 0.0 if abs(speed) < 1e-3 else math.copysign(self.least + (1 - self.least) * min(1.0, abs(speed)) * self.cap, speed)
+
+    def speed(self, power: float) -> float:
+        return 0.0 if power <= 0 else min(1.0, max(0.01, (power - self.least) / ((1 - self.least) * self.cap)))
+
+    def steer(self, pace: float, difference: float) -> tuple[float, float]:
+        """(left, right) that go on at about `pace` with this difference in power, right less left. Never backward, so never on the spot: gentle turns
+        are what works on carpet."""
+        usual, most, least = self.power(pace), self.power(1.0), self.least
+        size = min(abs(difference), most)
+        if size <= usual - least:
+            outer, inner = usual, usual - size                                # slow one wheel down
+        elif size <= most - least:
+            outer, inner = least + size, least                                # and push the other one harder
+        elif size - (most - least) < least - size:
+            outer, inner = most, least
+        else:
+            outer, inner = max(size, least), 0.0                              # or turn around a wheel that stands still
+        fast, slow = self.speed(outer), self.speed(inner)
+        return (slow, fast) if difference > 0 else (fast, slow)
+
+
+class Floor:
+    """How this floor turns him: `grip`, in degrees a second for a full difference between the wheels, and `pull`, how fast he turns when both do the
+    same. (On Adam's carpet "straight" turned him 4 degrees a second to the left, December 2026.) Learned from the pictures whenever he drives, whoever
+    steers, starting from a guess: so it follows a change of carpet or a tired battery too."""
+    GRIP, LEAST, MOST = 40.0, 4.0, 150.0
+    LAG = 0.25                                                                # seconds before he does what the wheels were told
+    ROUGH, CHANGES = 4.0, (2.0, 1.0)                                          # how far off one measurement may be; how much both may change in a second
+
+    def __init__(self):
+        self.grip, self.pull, self._pushed = self.GRIP, 0.0, 0.0
+        self._doubt = np.diag([30.0 ** 2, 6.0 ** 2])
+
+    def learn(self, difference: float, rate: float, seconds: float) -> None:
+        """For the last `seconds` the wheels had this difference in power (right less left), and he turned this fast (degrees a second)."""
+        self._pushed += (difference - self._pushed) * min(1.0, seconds / self.LAG)
+        x = np.array([self._pushed, 1.0])
+        self._doubt += np.diag(np.square(self.CHANGES)) * seconds             # what was true a while ago may not be now
+        surprise = max(-40.0, min(40.0, rate - self.grip * x[0] - self.pull))
+        believe = self._doubt @ x / (x @ self._doubt @ x + self.ROUGH ** 2)
+        self._doubt -= np.outer(believe, x) @ self._doubt
+        self.grip = min(self.MOST, max(self.LEAST, self.grip + float(believe[0]) * surprise))
+        self.pull += float(believe[1]) * surprise
+
+    def difference(self, rate: float) -> float:
+        """The difference in power that turns him this fast."""
+        return (rate - self.pull) / self.grip
+
+
+class Retracer:
+    """Follows a Route. Give it every picture, with what the wheels did since the one before; it knows how to steer, or why not (`trouble`)."""
+    FOUND, SURE = 0.5, 0.42                                                   # alike enough to be sure of the place, and to stay sure of it
+    AGREE = 3                                                                 # pictures in a row that must say the same thing
+    DOUBT_S = 0.8                                                             # unsure for longer than this: lost
+    BACK, ON = 3, 7                                                           # route pictures to look at, behind and ahead of where he was
+    AHEAD_S = 1.2                                                             # steer for where the route is this much further on
+    HASTE = 0.9                                                               # how fast he turns back when he points the wrong way (a second)
+    PER_CM, HOME, SLANT = 0.32, 1.6, 14.0                                     # near things slide this many degrees more for each cm beside the line; he
+    NEW, ASIDE = 0.10, 7.0                                                    # heads back to it at HOME degrees for each cm, SLANT at the most
+    STILL, STUCK_S = 0.975, 1.5                                               # pictures this alike for this long, with the wheels on: he isn't moving
+
+    def __init__(self, eye: Eye, route: Route, wheels: Wheels, floor: Floor | None = None):
+        if len(route) < 3:
+            raise ValueError("that drive is too short for a route")
+        self.eye, self.route, self.wheels, self.floor = eye, route, wheels, floor or Floor()
+        self.at, self.found = 0.0, False
+        self.off = self.beside = self.alike = 0.0      # degrees turned to the left of the route, cm to the left of its line, how alike the place looks
+        self.blocked = self.stuck = False
+        self._strange = 0
+        self._guesses: list[int] = []
+        self._sure_at = float("-inf")
+        self._past: deque = deque()                                           # (when, view, were the wheels on until then)
+
+    def see(self, jpeg: bytes, now: float, left: float = 0.0, right: float = 0.0) -> bool:
+        """One picture, taken at `now`. False if it can't be used."""
+        view = self.eye.see(jpeg)
+        if view is None:
+            return False
+        pl, pr = self.wheels.power(left), self.wheels.power(right)
+        pushed = 0.0
+        if self._past and 0.02 < (gap := now - self._past[-1][0]) < 1.0:
+            turned, alike = self.eye.compare(view, [self._past[-1][1]])
+            if (pl or pr) and alike[0] > JUMP:
+                self.floor.learn(pr - pl, float(turned[0]) / gap, gap)
+            pushed = gap * max(0.0, (pl + pr) / 2)
+        else:
+            self._past.clear()                                                # a gap: the pictures before it say nothing about now
+        self._past.append((now, view, bool(pl or pr)))
+        self._stuck(view, now)
+        self._place(view, now, pushed)
+        return True
+
+    def _stuck(self, view: View, now: float) -> None:
+        while len(self._past) > 2 and now - self._past[1][0] >= self.STUCK_S:
+            self._past.popleft()
+        then, first, _ = self._past[0]
+        self.stuck = False
+        if now - then >= self.STUCK_S and all(on for _, _, on in list(self._past)[1:]):
+            turned, alike = self.eye.compare(view, [first])
+            self.stuck = bool(alike[0] > self.STILL and abs(turned[0]) < 0.4)
+
+    def _place(self, view: View, now: float, pushed: float) -> None:
+        route, n = self.route, len(self.route)
+        if not self.found:
+            off, alike = self.eye.compare(view, route.views)
+            best, early = int(np.argmax(alike)), int(np.argmax(alike[:n // 2]))
+            if best >= n - 4 and alike[early] > max(self.FOUND, alike[best] - 0.2):
+                best = early                                                  # a round trip, where both ends fit: he is at the beginning
+            self.alike, self.blocked, self._strange = float(alike[best]), False, 0
+            self._guesses = (self._guesses + [best])[-self.AGREE:] if self.alike >= self.FOUND else []
+            if len(self._guesses) == self.AGREE and max(self._guesses) - min(self._guesses) <= 3:
+                self.found, self.at, self.off, self.beside, self._sure_at, self._guesses = True, float(best), float(off[best]), 0.0, now, []
+            return
+        i = min(n - 2, int(self.at))                                          # first go by the wheels: about how far they have taken him
+        self.at = min(n - 1.0, self.at + pushed / max(0.2, route.power[i]) / max(0.05, route.seconds[i + 1] - route.seconds[i]))
+        low, high = max(0, int(self.at) - self.BACK), min(n, int(self.at) + self.ON + 1)
+        off, alike = self.eye.compare(view, route.views[low:high])
+        best = int(np.argmax(alike - 0.01 * np.abs(np.arange(low, high) - self.at)))
+        self.alike = float(alike[best])
+        if self.alike < self.SURE:
+            self.found = now - self._sure_at <= self.DOUBT_S
+            return
+        self._sure_at, place = now, float(low + best)
+        if 0 < best < high - low - 1:                                         # between two pictures: where the curve through these three is highest
+            a, b, c = alike[best - 1], alike[best], alike[best + 1]
+            if a - 2 * b + c < 0:
+                place += 0.5 * (a - c) / (a - 2 * b + c)
+        self.at += max(-1.0, min(1.0, 0.5 * (place - self.at)))
+        facing = float(route.heading[low + best] + off[best])
+        self.off = facing - float(np.interp(self.at, np.arange(n), route.heading))
+        self._beside(view, route.views[low + best])
+        near = range(max(0, low + best - 1), min(n, low + best + 4))
+        new = self.eye.news(view, [route.views[k] for k in near], [facing - route.heading[k] for k in near])
+        odd = new > self.NEW and abs(self.beside) < self.ASIDE                # (from far beside the way, near things look new anyway)
+        self._strange = min(self.AGREE, self._strange + 1) if odd else max(0, self._strange - 1)
+        self.blocked = self._strange >= self.AGREE or (self.blocked and self._strange > 0)
+
+    def _beside(self, view: View, there: View) -> None:
+        (far,), _ = self.eye.compare(view, [there], FAR)
+        (near,), (alike,) = self.eye.compare(view, [there], NEAR)
+        if alike > self.FOUND and abs(near - far) < 12:
+            self.beside += 0.2 * ((near - far) / self.PER_CM - self.beside)
+        else:
+            self.beside *= 0.95                                               # nothing near to go by
+
+    @property
+    def arrived(self) -> bool:
+        return self.found and self.at >= len(self.route) - 1.3
+
+    @property
+    def trouble(self) -> str:
+        """Why he shouldn't go on: "lost", "end", "stuck" or "blocked". Empty when he can."""
+        return "lost" if not self.found else "end" if self.arrived else "stuck" if self.stuck else "blocked" if self.blocked else ""
+
+    def steer(self, pace: float) -> tuple[float, float]:
+        """(left, right), 0 to 1, to go on along the route; both 0 when there is trouble."""
+        return (0.0, 0.0) if self.trouble else self.wheels.steer(pace, self.difference(pace))
+
+    def difference(self, pace: float) -> float:
+        """The difference in power between the wheels (right less left) that keeps him on the route."""
+        r, places = self.route, np.arange(len(self.route))
+        t, facing, power = (float(np.interp(self.at, places, a)) for a in (r.seconds, r.heading, r.power))
+        bend = float(np.interp(min(t + self.AHEAD_S, r.seconds[-1]), r.seconds, r.heading)) - facing
+        faster = min(2.0, self.wheels.power(pace) / max(0.2, power))          # than on the recorded drive
+        back = max(-self.SLANT, min(self.SLANT, self.HOME * self.beside))
+        return self.floor.difference(bend / self.AHEAD_S * faster - self.HASTE * (self.off + back))

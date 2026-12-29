@@ -377,9 +377,11 @@ class RecordConfig:
 
 @dataclass
 class SelfDriveConfig:
-    enabled: bool = False        # allow /selfdrive: a driving computer looks through the camera and suggests how to steer (manual 37). It can't move him
-    model: str = "gnm"           # which model suggests: "gnm" (light and quick) or "vint" (slower). Live: /selfdrive model vint, or the app
-    expire_s: float = 0.8        # a suggestion counts for this long after its picture was taken
+    enabled: bool = False        # allow /selfdrive: something looks through the camera and says how to steer along a way you recorded (manual 37)
+    model: str = "memory"        # "memory" (Bob himself), or "gnm" or "vint" on a driving computer. Live: /selfdrive model vint, or the app
+    steer: bool = False          # true = with "memory", he really drives, for as long as somebody holds the button in the app and stays next to him
+    pace: float = 0.6            # how fast then, as a part of the speed cap (0.2 to 1)
+    expire_s: float = 0.8        # what was said counts for this long after its picture was taken
 
 
 @dataclass
@@ -452,7 +454,7 @@ def _follow_the_name(cfg: Config) -> None:
 # Settings that only make sense with certain words. A typo here must stop Bob, not quietly pick another behaviour
 # (for example "dcc" would otherwise be treated as servo mode and drive the wrong hardware).
 CHOICES = {
-    ("selfdrive", "model"): ("gnm", "vint"),
+    ("selfdrive", "model"): ("memory", "gnm", "vint"),
     ("drive", "type"): ("dc", "servo"),
     ("drive", "pwm"): ("auto", "hardware", "pigpio", "software"),
     ("camera", "source"): ("auto", "csi", "usb"),
@@ -506,7 +508,7 @@ APP_HIDDEN_SECTIONS = {"drive"}
 
 # What each one is, in plain words, for the app's editor (a test checks none is missing).
 SETTING_LABELS = {
-    "selfdrive.model": "Self-driving model (it only suggests)",
+    "selfdrive.model": "Self-driving: who finds the way (GNM and ViNT need another computer)",
     "colors.min_percent": "Smallest colour patch to notice (% of the picture)",
     "colors.min_saturation": "How strong a colour must be",
     "colors.min_value": "How bright a colour must be",

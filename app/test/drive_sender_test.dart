@@ -90,6 +90,49 @@ void main() {
       expect(post.sent[1]['s'], isNot(post.sent[0]['s']));
     });
 
+    test('letting him drive himself goes the same way', () async {
+      final press = d.newPress();
+      for (var i = 0; i < 5; i++) {
+        unawaited(d.along(press));
+      }
+      expect(post.sent.length, 1); // one at a time
+      expect(post.sent[0]['self'], press);
+      expect(post.lefts, [0]); // to a Bob who doesn't know this, a stop
+      expect(post.sent[0]['right'], 0);
+      unawaited(d.stop());
+      expect(post.sent.length, 2); // at once, and nothing after it
+      expect(post.sent[1].containsKey('self'), isFalse);
+      expect([for (final m in post.sent) m['n']], [1, 2]);
+      await post.answer(0);
+      expect(post.sent.length, 2);
+      expect(d.newPress(), greaterThan(press));
+    });
+
+    test(
+      'when he has stopped by himself, it says which press and why',
+      () async {
+        final said = <(int, String)>[];
+        d.onOver = (press, why) => said.add((press, why));
+        Future<void> hold(int press, Map<String, dynamic> reply) async {
+          unawaited(d.along(press));
+          await post.answer(post.waiting.length - 1, reply);
+        }
+
+        await hold(1, {});
+        await hold(1, {'refused': 'late'});
+        expect(said, isEmpty);
+        await hold(1, {'over': 'he is lost'});
+        expect(said, [(1, 'he is lost')]);
+        // A new run would make Bob take the same press for a new one.
+        await hold(2, {'refused': 'restart'});
+        expect(said.length, 2);
+        expect(said.last.$1, 2);
+        unawaited(d.drive(1, 1)); // the stick has nothing to do with it
+        await post.answer(post.waiting.length - 1, {'refused': 'restart'});
+        expect(said.length, 2);
+      },
+    );
+
     test('an error does not stop the next move from being sent', () async {
       final first = d.drive(1, 1);
       post.waiting[0].completeError(const SocketException('gone'));
