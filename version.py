@@ -7,7 +7,7 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
-__version__ = "26.11"
+__version__ = "26.12"
 
 
 def files_hash(paths) -> str:

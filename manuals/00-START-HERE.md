@@ -166,7 +166,8 @@ motor battery.
 
 Bob's code was tested on a Mac with simulated hardware, and many parts were tested with real data
 (real speech, real face pictures, real wake word models). Some parts have been confirmed on your Pi:
-the DC motors, the speaker, Piper speech, the microphone and the wake word. Parts that have **not yet
-been confirmed on real hardware** say so in their manual: the USB camera, the distance sensor,
-follow-me, calibration, the phone dashboard, the radio to John and the music system. Treat those as
-"should work, expect to adjust".
+the DC motors, the speaker, Piper speech, the microphone and the wake word, a USB webcam, the Xbox controller,
+the Bob app (on a Mac, an Android phone and an Android tablet, over Wi-Fi, mobile data and Bluetooth), PINs on a shared
+tablet, routines and the activity history. Parts that have **not yet been confirmed on real hardware** say so in
+their manual, among them the distance sensors, follow-me, the improved calibration, the browser dashboard, the radio
+to John and the music system. Treat those as "should work, expect to adjust".

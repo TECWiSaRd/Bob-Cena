@@ -3,8 +3,8 @@
 Drive Bob with an Xbox controller (Xbox One, Series X|S, 360, or most similar pads). It works by USB or Bluetooth,
 and nothing extra needs installing: Bob reads the controller the way Linux presents it (`/dev/input/js0`).
 
-**Status:** tested with a simulated controller (including unplugging it mid-drive). I haven't tried a real one
-yet, so the button numbers below might differ for your model. [Troubleshooting](#troubleshooting) shows how to
+**Status:** works on the real Bob: the sticks, the emergency stop button and the button numbers of the owner's controller.
+Unplugging it mid-drive was tested with a simulated one. Another model may number its buttons differently. [Troubleshooting](#troubleshooting) shows how to
 check and change them.
 
 ---

@@ -12,13 +12,18 @@ asks, repeat. People talk to him by voice, console, a shared console, a phone-st
 Mac and Android).
 
 - Owner: Adam (the Pi account Bob runs as is `adam`; Mac at `/Users/Adam/Documents/Bob Cena`; the Pi is reachable as `bob`).
-- Repo: `github.com/TECWiSaRd/Bob-Cena` (GitHub reports it PUBLIC, so release downloads and the releases API need no login) (branch `main`). Tags: `26.10`, `26.10.1` ("Hindsight"), old `1.0.0`. **26.11 is the next release: what is already built (below), shipped after the owner's Pi testing. The household/Room Intelligence plan moved to 26.12.**
+- Repo: `github.com/TECWiSaRd/Bob-Cena` (GitHub reports it PUBLIC, so release downloads and the releases API need no login) (branch `main`; `self-driving` is `main` plus the 27.0 experiment, so every change goes to both). Releases: `26.10`, `26.10.1` ("Hindsight"), `26.11` ("Wide Awake", 2026-11-07), `26.12` ("House Rules", 2026-12-29); old tag `1.0.0`. **Next: Room Intelligence (`temp/ROADMAP.md`).**
 - Friends share one Bob across houses (some with Home Assistant, some without). Another robot, **John**, is a friend's; they talk over a signed radio.
 - No licence file on purpose ("no licence for now").
 
 **App updates:** More, App updates checks GitHub's latest release (`app_update.dart`; `appVersion` must equal `pubspec.yaml`'s version and
 `version.py`'s `__version__`; a test checks pubspec) and installs it itself (26.12: in-app download, checksum check; Android hands the APK to the system installer, the Mac app runs with the sandbox OFF by the owner's decision and swaps itself via a detached shell script). (Android
 CI builds are signed with the fixed release key from the `BOB_KEY*` GitHub secrets (kept in `~/.bob-signing/` on the owner's Mac: never in the repo, never lose it) and a rising build number, so APKs update in place. 26.11 itself used a throw-away key).
+
+**Releasing** (ask the owner first): set the version in those three files, run all the tests, push, build `main` by hand (`gh workflow run
+build-app.yml --ref main`, about 16 minutes) and check the files (version, signing key, the Mac app's signature). Then `gh release create NN.N
+Bob-android.apk Bob-mac.zip --target main --title "NN.N: Name" --notes-file ...`. Publishing starts the same build again, which would swap the files for new ones
+later: cancel it, or an app that has already read the old checksum refuses the update.
 
 **Wiki:** the GitHub wiki is generated from `manuals/` by `tools/make_wiki.py` (published by `.github/workflows/wiki.yml` on every push to
 main). Edit the manuals, never the generated wiki pages; hand-made wiki pages and uploads are left alone. A dead link in a manual stops the build.
@@ -73,7 +78,7 @@ Python (top level, stdlib + `anthropic`; hardware libs come from apt on the Pi a
 | `colors.py` | named colour patches in the camera picture (HSV masks, biggest blob per colour, bearing); `/color`, Claude's read-only `see_colors` tool, `/color follow COLOR` (`ColorFollower`: drives toward a colour until stopped; operator-only, no Claude tool) (manual 28; tested with synthetic pictures only) |
 | `microbit.py` | drive with a BBC micro:bit over USB serial, a radio bridge, or Bluetooth LE (`BleLink`, bleak, Nordic UART): `D x y` while A held, `M`, `E`, `T`, `C`; optional key; programs in `microbit/` (manual 27; not tested on hardware) |
 | `faces.py` | opt-in face recognition (SFace via OpenCV): embeddings only in `faces.json`, two-step `/face remember`, `/face improve`, no Claude tool (manual 26) |
-| `identity.py` | who a person is: owner / Pi login / app-only, case-insensitive; who may invite whom (26.12 phase A, in progress) |
+| `identity.py` | who a person is: owner / Pi login / app-only, case-insensitive; who may invite whom (household owners are still to come) |
 | `alerts.py` | heartbeat (dead man's switch) + ntfy-style push messages; unclean-stop detection |
 | `sleepmode.py` / `change.py` / `usage.py` / `startup.py` / `timeline.py` / `index.py` / `selfcheck.py` / `gamepad.py` / `music.py` / `radio.py` | sleep mode; think-only-on-change gate; all-time cost ledger; staggered startup; event timeline; SQLite FTS5 search; `/check`; Xbox controller; Bluetooth/AirPlay; Bluetooth/Wi-Fi robot-to-robot link |
 
@@ -83,7 +88,7 @@ Camera: libcamera lists USB webcams too, so `_CsiSource` takes only a ribbon cam
 Scripts: `install.sh` (+ `--service`), `install_remote.sh`, `install_power.sh`, `install_usb_reset.sh`, `install_music.sh`, `install_vitals.sh` (recorder + hardware
 watchdog), `setup_updates.sh` (deploy key + git checkout on the Pi), `deploy.sh` (Mac to Pi; `.rsync-exclude`), `bob.service` (tmux + restart loop).
 Docs: `README.md`, `manuals/00..25` (00 is the index), `JOHN_PROMPT.md` (embeds `radio.py`; a test keeps them identical), `TRAINING_HEY_BOB.md`.
-Tests: `tests/` (Python), `app/test/` (Dart). CI: `.github/workflows/build-app.yml` (never run yet).
+Tests: `tests/` (Python), `app/test/` (Dart). CI: `.github/workflows/build-app.yml` (tests, the signed Android app, the Mac app).
 
 ## Running things
 
@@ -124,7 +129,8 @@ After pulling: `./install.sh --service && sudo systemctl daemon-reload` if `bob.
   test runs in node). Moves from the app and the dashboard carry `s` (run), `n` (goes up) and `sent` (Bob's clock, learned from `clock` in replies and
   `/status`); Bob refuses one that is older than 0.7 s, overtaken, or without numbers (apps before 26.12). A stop always stops, and cancels moves
   sent before it. The sender has one move in flight, newest wins, and a stop doesn't wait. Why: on 2026-12-22 a phone on mobile data piled moves up and
-  Bob drove on for about 10 s after the stick was let go. Any new way to drive over a network must go through this (Bluetooth has its own order).
+  Bob drove on for about 10 s after the stick was let go (the owner confirmed on the real Bob on 2026-12-29 that he now stops at once). Any new way
+  to drive over a network must go through this (Bluetooth has its own order).
 - **On a slow connection nothing may wait or queue** (`stream.py`). Every reply is one write with Nagle off (`_send`, `disable_nagle_algorithm`): in
   two writes the second waits a whole trip there and back, a move (0.4 s) then runs out before the next one is sent, and Bob stuttered from a phone on
   mobile data (2026-12-29; the owner confirmed it smooth on the real Bob the same day). And `_stream` skips pictures while the connection is behind (`backlog` reads Linux's `TCP_INFO`; `QUEUE_S`), or they queue
@@ -200,17 +206,20 @@ recorder, per-person manual drive, Xbox controller fixes, Wi-Fi radio to John, t
 pairing, redesign, toggles, light/dark and the in-app update button, laser + ultrasonic distance sensors, opt-in face recognition, the
 GitHub wiki, and the review fixes. Checklist for the owner's testing: `temp/26.11-checklist.md` (untracked).
 
-## 26.12 progress
+## 26.12 (released 2026-12-29)
 
-- **Phase B (built 2026-12-21, tested with fakes, not on the Pi):** routines and the activity history (above). Also: `Controller.handle` turns a
+- **Phase B (built 2026-12-21, seen working on the real Bob 2026-12-22):** routines and the activity history (above). Also: `Controller.handle` turns a
   ValueError into a plain answer ("/speed fast" used to crash the caller), and `Drive.start` refuses NaN/infinity (they came out of every clamp as full speed).
-- **Phase A, week 1 (done, tested with fakes):** `identity.py`; `/pair [NAME]` makes an invite bound to a person (owner can invite anyone, others only
+- **Phase A:** `identity.py`; `/pair [NAME]` makes an invite bound to a person (owner can invite anyone, others only
   themselves); devices store their person; a typed real login without an invite is refused (403, code not used up); app-only names register.
   The app sends the typed name and shows the name Bob returns. Device management (`/devices rename|claim|remove`, last use) is built too. **Next:** household
   owners from `.env`, role by person.
 - Android release signing key is done (secrets `BOB_KEY*`, key in `~/.bob-signing/`).
 
-## The 26.12 plan (full text in `temp/26.11.md`, untracked; the file keeps its old name)
+## The plan 26.12 came from (full text in `temp/26.11.md`, untracked; the file keeps its old name)
+
+26.12 shipped A and B, without household owners and profiles per Wi-Fi, connection diagnostics and secure storage in the app. Those, and C and D, are
+still to do.
 
 "Portable Household Companion + Flagship Intelligence." Foundations: global owner plus Wi-Fi-specific household owners; per-household
 profiles (goals, personality, routines, quiet/sleep, approved HA rooms); safe network transitions (stop wheels, switch profile, pause AI);
@@ -226,13 +235,16 @@ change hardware pins, safety distances, speed caps, certificates, secrets or e-s
 
 Verified by tests here (simulation, fakes, real local sockets/TLS, Dart against the real Python server): everything in the repo test suites.
 
-**Not yet verified on the real Pi or devices (the owner will test):** the staggered start and Nice level; `/check` background run; camera
-stall guard and self-restart; Wi-Fi radio between two robots; `/goto` and sleep mode; alerts (heartbeat/ntfy); `/update` and
-`setup_updates.sh` against real GitHub; the secure app port, Bonjour (avahi) on the Pi, pairing from a real Mac/phone; the Xbox controller
-button numbers on the owner's model; think-on-change tuning; the speech-latency timing logs.
-**Known open problems:** the Pi sometimes freezes and drops SSH (power-save was on; vitals recorder `install_vitals.sh [--watchdog]` is the
-tool to find out why). The GitHub Actions build (`build-app.yml`) has **never run**; Android is untested; Xcode on GitHub runners may be too
-old for the Liquid Glass `.icon`. The macOS `flutter build macos --release` universal build fails locally (use the arm64 form).
+**Confirmed by the owner on the real Bob:** starting by himself, `/check`, the emergency stop (space bar, `/estop`, the app, the controller), manual drive, the Xbox controller, think-on-change, speech
+latency, a USB webcam, `/record`, routines running on time, the history, and the app on a Mac, an Android phone and an Android tablet (pairing, picture,
+driving on Wi-Fi, on mobile data and over Bluetooth, PINs, Manage Bob).
+**Not yet confirmed there (the owner will test):** the camera stall guard and self-restart; the Wi-Fi radio between two robots; the distance sensors; `/goto`
+and sleep mode; alerts (heartbeat/ntfy); `/update` and `setup_updates.sh` against real GitHub; faces; a routine heard through the speaker; `/wheels test`; the
+new `/calibrate auto`; the USB rescue on the real cold-start fault and with the microphone on; renaming and claiming devices; the app updating itself; the
+micro:bit, four wheels, mecanum, colour following and dancing.
+**Known open problems:** the Pi sometimes freezes or loses power (cause not found; the vitals recorder `install_vitals.sh [--watchdog]` is the tool for it),
+and at a cold start a Pi 4 sometimes loses everything on USB (`usbguard.py`). `flutter build macos --release` fails on the owner's Mac for both processor
+types (use the arm64 form); GitHub's build works.
 
 ## Working style that has worked
 

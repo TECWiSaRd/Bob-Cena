@@ -4,9 +4,9 @@ A proper app for driving Bob, watching his camera, chatting with him and checkin
 by default** and nothing to configure. It lives in the `app/` folder (Flutter), and talks to a secure port Bob opens (HTTPS, 8443).
 
 **Status:** the connection code is tested **against the real Python server**: pairing, the certificate pinning, commands, driving,
-video, unpairing and the failure cases. The Mac app builds and starts, and its screens are covered by widget tests. **I haven't been
-able to use the app by eye on a real Bob, and the Android version has not been built or run** (this computer has no Android build
-tools); the Android code is the same as the Mac code. Expect to adjust the look and the feel.
+video, unpairing and the failure cases. **It is in use on the real Bob** (December 2026), on a Mac, an Android phone and an Android
+tablet: pairing, the picture, driving (also from far away on mobile data, and over Bluetooth), PINs and Manage Bob. Not yet tried for
+real: the app updating itself, and renaming or claiming a device.
 
 ---
 
