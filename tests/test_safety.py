@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -104,7 +105,9 @@ class FakeController:
 class Dashboard(unittest.TestCase):
     def _server(self, token):
         import stream
-        os.environ["BOB_STREAM_TOKEN"] = token
+        password = mock.patch.dict(os.environ, {"BOB_STREAM_TOKEN": token})
+        password.start()
+        self.addCleanup(password.stop)                    # or it would be the password of every test after this one
         cfg = config.StreamConfig()
         cfg.host, cfg.port = "0.0.0.0", 0
         srv = stream.StreamServer(cfg, camera=object())   # these tests never ask for a picture

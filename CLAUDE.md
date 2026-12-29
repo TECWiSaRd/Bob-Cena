@@ -124,6 +124,11 @@ After pulling: `./install.sh --service && sudo systemctl daemon-reload` if `bob.
   `/status`); Bob refuses one that is older than 0.7 s, overtaken, or without numbers (apps before 26.12). A stop always stops, and cancels moves
   sent before it. The sender has one move in flight, newest wins, and a stop doesn't wait. Why: on 2026-12-22 a phone on mobile data piled moves up and
   Bob drove on for about 10 s after the stick was let go. Any new way to drive over a network must go through this (Bluetooth has its own order).
+- **On a slow connection nothing may wait or queue** (`stream.py`). Every reply is one write with Nagle off (`_send`, `disable_nagle_algorithm`): in
+  two writes the second waits a whole trip there and back, a move (0.4 s) then runs out before the next one is sent, and Bob stuttered from a phone on
+  mobile data (2026-12-29; the owner confirmed it smooth on the real Bob the same day). And `_stream` skips pictures while the connection is behind (`backlog` reads Linux's `TCP_INFO`; `QUEUE_S`), or they queue
+  up in front of the driving. Only a real slow connection shows this: `tests/test_slow_connection.py` makes one with `unshare -rn` and `tc netem`
+  (Linux, no root, skipped on a Mac), so run it on a Pi after touching any of this.
 - **`/set SECTION.KEY VALUE`** (owner only) changes a setting live and saves it to `config.local.toml`; only keys in `config.LIVE_SETTINGS` (read fresh every time, each with a range)
   are allowed. Pins, speed/move-time limits and the wheel set-up are deliberately NOT live. `deploy.sh` never copies `config.local.toml` (the Pi keeps its own).
 - **Trims are per wheel and per direction:** `left_trim`/`right_trim` going forward, `back_left_trim`/`back_right_trim` for a wheel commanded backward (judged before the left/right
@@ -154,7 +159,8 @@ After pulling: `./install.sh --service && sudo systemctl daemon-reload` if `bob.
 - **Camera hangs:** `Camera._take` never queues behind a stuck capture; `watch()` fires `camera_stuck` which stops the wheels and, only under
   the service (`BOB_SUPERVISED=1`), exits 75 so the tmux loop restarts Bob.
 - **Streaming responses on HTTP/1.1** must end by closing the connection (`close_connection = True`).
-- **POST bodies need a Content-Length** (the server refuses chunked). The Dart client sets it explicitly.
+- **POST bodies need a Content-Length** (the server refuses chunked). The Dart client sets it explicitly. Code that reads a body sets `h.body_read = True`; after an
+  answer that never read one, `Handler.handle_one_request` reads past it, or it would be taken for the start of the next request.
 - **App security model:** HTTPS with a self-made certificate (pinned by SHA-256 in the app), one-time 12-character pairing code that is never
   sent (HMAC proofs bound to the certificate fingerprint; vectors are shared in `tests/test_app_vectors.py` and `app/test/protocol_test.dart`),
   per-device tokens stored hashed, lockout on bad tries. `/api/v1/*` refuses plain HTTP; the HTTPS port serves nothing else unless a token is set.

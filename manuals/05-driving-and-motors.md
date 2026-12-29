@@ -52,8 +52,8 @@ move). Let go and they stop within about half a second. The phone dashboard has 
 arrows: see [manual 07](07-camera-stream-and-dashboard.md).
 
 **Over a slow connection** (the app or the dashboard on mobile data, say), Bob ignores any move that took more than 0.7 seconds to reach
-him, and any move sent before the last "stop". So he may move in jerks or not at all, but he can't go on driving after you let go. The page
-tells you when the connection is too slow to drive safely.
+him, and any move sent before the last "stop", so he can't go on driving after you let go. He drives smoothly while a message gets to him and
+back within about 0.4 seconds. On a slower connection he moves in jerks, and then not at all. The page tells you when it is too slow to drive safely.
 
 ## How Claude drives
 

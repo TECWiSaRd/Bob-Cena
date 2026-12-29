@@ -99,7 +99,7 @@ then open `http://localhost:8080/` on your Mac.
 | `enabled` | true | the web server on or off |
 | `host` | `"0.0.0.0"` | `"0.0.0.0"` = reachable on your network (but only if `BOB_STREAM_TOKEN` is set; otherwise Bob falls back to `"127.0.0.1"`); `"127.0.0.1"` = SSH tunnel only |
 | `port` | 8080 | the web address port |
-| `fps` | 10 | pictures per second. Lower it to save Pi CPU |
+| `fps` | 10 | pictures per second, at most. Lower it to save Pi CPU. On a connection that can't carry them all, Bob skips pictures instead of letting them queue up, so what you see is never old and your driving gets through |
 | `dashboard` | true | the phone control page (needs a password, see below) |
 
 ---
@@ -204,5 +204,5 @@ could still see a token as it travels, so use Tailscale when it matters.
 | `unauthorized` | the `?token=` in the address doesn't match `BOB_STREAM_TOKEN` |
 | Dashboard says it's off | `BOB_STREAM_TOKEN` is missing or shorter than 8 characters, or `dashboard = false` |
 | A dashboard button says it "isn't available" | that command is deliberately not allowed from the dashboard |
-| Video is choppy | lower `fps`, or switch off features using CPU (the microphone, music) |
+| Video is choppy | on a slow connection that is on purpose: you get fewer pictures, but new ones. Otherwise lower `fps`, or switch off features using CPU (the microphone, music) |
 | Port 8080 already in use | another program uses it: change `port` |

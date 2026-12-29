@@ -55,7 +55,8 @@ the invite was made for.
 | `/devices remove NAME` | take it out; it must pair again |
 
 On the Drive page the picture **pauses while you can't see the app** (another app in front, the phone locked, the window hidden) and comes back when you return. That
-saves Bob's Wi-Fi and processor, and your battery and data.
+saves Bob's Wi-Fi and processor, and your battery and data. On a slow connection, such as mobile data far from home, you get fewer pictures a second, so that
+what you see is up to date and your driving gets through.
 
 ## Who is who
 
