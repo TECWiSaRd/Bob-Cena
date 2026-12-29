@@ -423,7 +423,8 @@ def _read_json(h, limit: int = MAX_BODY) -> dict | None:
         h._json({"error": "bad request size"}, 413 if n > limit else 400)
         return None
     try:
-        body = json.loads(h.rfile.read(n) or b"{}")
+        text, h.body_read = h.rfile.read(n), True
+        body = json.loads(text or b"{}")
         if not isinstance(body, dict):
             raise ValueError("not an object")
         return body

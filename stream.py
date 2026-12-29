@@ -9,11 +9,13 @@ every request must carry ?token=<value>.
 """
 from __future__ import annotations
 
+import io
 import json
 import select
 import socket
 import logging
 import os
+import struct
 import sys
 import threading
 import time
@@ -44,6 +46,7 @@ img{max-width:100%%;height:auto}p{margin:.5em}</style>
 # Commands the dashboard may run (the first word, without the slash). Anything else is refused:
 # no /quit, /forget, /people clear, /calibrate (it drives the robot for a long time) and so on.
 RECHECK_S = 5.0      # a running video stream re-checks its token this often (Bob may have moved to another Wi-Fi)
+QUEUE_S = 0.15       # pictures wait while a trip there and back takes this much longer than at best: they are queueing somewhere on the way
 DASH_COMMANDS = {"estop", "clear", "pause", "hush", "resume", "step", "ask", "motion", "camera", "mute", "unmute",
                  "follow", "find", "check", "radio", "listen", "range", "speed", "goal", "say", "sound", "talk", "trim", "music", "shutdown", "usage", "sleep",
                  "record", "selfdrive"}
@@ -173,6 +176,17 @@ async function poll(){try{
 }catch(e){}}
 poll();setInterval(poll,1000);
 </script></html>"""
+
+
+def backlog(conn) -> tuple[bool, float]:
+    """(is something sent on this connection still on its way, how many seconds longer it is taking than a trip there and back at its best), as
+    Linux sees it. (False, 0) where that can't be told, as on a Mac."""
+    try:
+        info = conn.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 152)                 # struct tcp_info: times in microseconds...
+        unconfirmed, quiet, trip, unsent, best = (struct.unpack_from("I", info, at)[0] for at in (24, 56, 68, 144, 148))
+    except (AttributeError, OSError, struct.error):
+        return False, 0.0
+    return bool(unconfirmed or unsent), max(0, trip - best, quiet * 1000 - best) / 1e6    # ...but how long it has been quiet, in thousandths
 
 
 class FrameHub:
@@ -355,9 +369,33 @@ class StreamServer:
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
             timeout = 30   # a client that goes silent mid-request must not hold a thread forever
+            disable_nagle_algorithm = True   # send at once, never hold a small piece back until the last one is confirmed (see _send)
 
             def log_message(self, *args):  # keep the console clean
                 pass
+
+            body_read = True                                 # has someone read what came with the request?
+
+            def parse_request(self) -> bool:
+                understood = super().parse_request()
+                self.body_read = not understood
+                return understood
+
+            def handle_one_request(self) -> None:
+                super().handle_one_request()
+                if self.body_read:
+                    return
+                # It was answered without a look at what came with it (a refusal, say). Left there, that would be taken for the start of the next
+                # request, and hanging up on it can lose the answer: read past it.
+                self.body_read = True
+                try:
+                    n = int(self.headers.get("Content-Length", 0))
+                    if "Transfer-Encoding" in self.headers or not 0 <= n <= appapi.ADMIN_MAX_BODY:
+                        self.close_connection = True         # no telling how much there is, or too much
+                    else:
+                        self.rfile.read(n)
+                except (ValueError, OSError):
+                    self.close_connection = True
 
             @property
             def is_tls(self) -> bool:
@@ -425,7 +463,8 @@ class StreamServer:
                     self.close_connection = True   # the unread body would otherwise be parsed as the next request
                     return self._json({"error": "bad request size"}, 413 if n > 4096 else 400)
                 try:
-                    body = json.loads(self.rfile.read(n) or b"{}")
+                    text, self.body_read = self.rfile.read(n), True
+                    body = json.loads(text or b"{}")
                     if not isinstance(body, dict):
                         raise ValueError("not an object")
                 except (ValueError, TypeError):
@@ -456,7 +495,7 @@ class StreamServer:
                         self._json(server.status())
                     return
                 if not self._authorized(query):
-                    return self._send(401, b"unauthorized", "text/plain")
+                    return  # _who already answered
                 if url.path in ("/", "/index.html"):
                     q = f"?token={quote(query['token'][0])}" if server.policy.configured else ""
                     return self._send(200, (PAGE % {"q": q}).encode(), "text/html; charset=utf-8")
@@ -470,14 +509,23 @@ class StreamServer:
                 self._send(404, b"not found", "text/plain")
 
             def _send(self, code, body, ctype, headers=()):
-                self.send_response(code)
-                self.send_header("Content-Type", ctype)
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store")
-                for name, value in headers:
-                    self.send_header(name, value)
-                self.end_headers()
-                self.wfile.write(body)
+                """The whole reply in one piece. In two, the second waited for the other side to confirm the first: a whole trip there and
+                back, so on a phone's mobile data every drive message took twice as long as it should and Bob stuttered."""
+                out, self.wfile = self.wfile, io.BytesIO()
+                try:
+                    self.send_response(code)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-store")
+                    for name, value in headers:
+                        self.send_header(name, value)
+                    if self.close_connection:                # say so, or the other side may send its next request here
+                        self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(body)
+                finally:
+                    whole, self.wfile = self.wfile, out
+                self.wfile.write(whole.getvalue())
 
             def _peer_gone(self) -> bool:
                 """Has the browser hung up? (Writes only notice after a frame or two, and not at all if no frame is sent.)"""
@@ -502,7 +550,7 @@ class StreamServer:
                     watching = server.clients
                 log.info("stream viewer connected: %s (%d watching)", self.client_address[0], watching)
                 last = None
-                checked = time.monotonic()
+                checked = sent = time.monotonic()
                 try:
                     while True:
                         if self._peer_gone():
@@ -516,11 +564,19 @@ class StreamServer:
                             elif server.policy.configured and getattr(self, "user", None) not in server.policy.valid():
                                 log.info("stream viewer %s dropped: their token no longer works here", self.user)
                                 break              # e.g. Bob moved to another Wi-Fi network
+                        waiting, slower = backlog(self.connection)
+                        if waiting and slower > QUEUE_S:
+                            # The connection can't keep up. Another picture would only queue behind the last ones, and everything else (driving
+                            # above all) behind it: wait until they have arrived, then send the newest.
+                            if time.monotonic() - sent > self.timeout:
+                                break              # nothing has got through for half a minute: they have gone
+                            time.sleep(0.02)
+                            continue
                         frame = server.hub.get()
                         if frame is None or frame is last:
                             time.sleep(server.hub.interval)
                             continue
-                        last = frame
+                        last, sent = frame, time.monotonic()
                         self.wfile.write(
                             b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
                             + str(len(frame)).encode() + b"\r\n\r\n" + frame + b"\r\n")
