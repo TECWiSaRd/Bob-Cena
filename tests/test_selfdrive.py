@@ -30,7 +30,8 @@ try:
     HAVE_PICTURES = True
 except ImportError:
     HAVE_PICTURES = False
-HAVE_OPENSSL = certs.ensure_cert(Path(tempfile.mkdtemp()), "testhost") is not None
+with tempfile.TemporaryDirectory() as folder:
+    HAVE_OPENSSL = certs.ensure_cert(Path(folder), "testhost") is not None
 ROUTE = "2026-12-20_101500"
 
 
