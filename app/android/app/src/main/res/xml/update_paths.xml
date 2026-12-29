@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <!-- Dart's temporary folder is the app's cache folder: that is where the update is saved -->
-    <cache-path name="updates" path="."/>
+    <!-- the only folder Android's installer may read from: MainActivity moves a downloaded update into it -->
+    <cache-path name="updates" path="updates/"/>
 </paths>
