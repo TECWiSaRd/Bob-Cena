@@ -67,11 +67,35 @@ Each part's own manual has more detail.
 | Problem | Fix |
 |---|---|
 | Log: `No working camera`, Bob says he's blind | `lsusb` (USB camera listed?), `v4l2-ctl --list-devices`, or `rpicam-hello --list-cameras` |
-| `can't open /dev/video0` | try `[camera] device = 1`, or the number `v4l2-ctl` shows |
+| `can't open /dev/video0`, or `there is no /dev/video0` | is the webcam plugged in? If so, try `[camera] device = 1`, or the number `v4l2-ctl` shows |
+| Log: `The webcam stopped sending pictures` | it was unplugged, or the Pi's USB dropped out (next section). Plug it back in: Bob finds it again by himself, even if it gets a new number |
 | Picture upside down | `rotate_180 = true` |
 | Log: `Camera is not responding` (then `Restarting Bob now`) | the camera driver hung. Under the service Bob restarts himself in a few seconds. If it repeats: check the camera ribbon is seated and away from the motor wires, the power supply, and `sudo dmesg \| grep -i unicam`; a reboot clears a wedged driver. Started by hand, he stays up: restart him yourself. Setting: `[camera] restart_after_s` |
 | Bob says he can't see, camera works | `/camera on` (it may be switched off) |
 | Stream page asks for a password, or says `unauthorized` | add `?token=<BOB_STREAM_TOKEN>` to the address |
+
+## Everything on USB disappears (Raspberry Pi 4)
+
+The webcam, the microphone and the controller all vanish at once and stay away, while Bob and the Pi run on. It has been seen soon after a cold start, just as the webcam
+starts. The sign is that `lsusb` lists only the two "root hub" lines, and `sudo dmesg | grep -i usb` says `disabled by hub (EMI?)`.
+
+Bob can put this right himself. Set it up once, on the Pi:
+
+```bash
+./install_usb_reset.sh          # asks first; adds one small program and permission to run exactly that
+```
+
+From then on, if all of USB is gone for a minute, he stops the wheels, resets the Pi's USB chip and carries on. He is **not** restarted, so an emergency stop stays on, and a camera or
+microphone you had switched off stays off. He tries at most three times an hour, then says so in the log (and on your phone, if alerts are set up). Unplugging a webcam never sets it off.
+
+- `/check` has a **usb rescue** line that says whether it is ready.
+- To switch it off: `usb_recover = false` under `[camera]` in `config.local.toml`. To remove it: `./install_usb_reset.sh --undo`.
+- The program does nothing on any other kind of Pi, while USB is working, or while a USB disk is in use.
+- To do it by hand: `sudo /usr/local/sbin/bob-usb-reset`.
+
+If it keeps happening, look at the plugs, use short USB cables kept away from the motor wires, and try a stronger power supply. The cause isn't known yet.
+
+> **Status: tested with stand-ins only.** The same reset done by hand brought a real Bob's USB back twice (December 2026); Bob doing it by himself hasn't been seen on a real Pi yet.
 | Dashboard "is off" | `BOB_STREAM_TOKEN` missing or under 8 characters |
 | A friend's token says `unauthorized` | `/access` shows the Wi-Fi network Bob is on and which names work there. The network name in `.env` must match exactly (`WIFI[Kai's House]=KAI`). Restart Bob after editing `.env` |
 | `too many wrong tries: wait a minute` | that device guessed wrong 8 times in a minute: wait a minute |

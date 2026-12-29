@@ -51,6 +51,7 @@ width = 640
 height = 480
 fov_deg = 62.0             # camera's horizontal field of view (used by following and calibration)
 rotate_180 = false         # set true if the camera is mounted upside down
+usb_recover = true         # Pi 4 only: if everything on USB drops out, Bob resets the USB chip himself (run ./install_usb_reset.sh once)
 
 [sensor]
 enabled = false            # the obstacle reflex; needs a sensor below. Wiring: manual 09 (the HC-SR04's ECHO needs a voltage divider)

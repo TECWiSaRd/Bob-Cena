@@ -53,6 +53,7 @@ from timeline import Timeline
 from index import Index
 from home import Home
 from power import PowerControl
+from usbguard import UsbGuard
 from gamepad import Gamepad
 from microbit import MicroBit
 from startup import Stagger
@@ -296,6 +297,9 @@ class Controller:
         self.brain = Brain(cfg.brain, self.controls, self.memory, self.drive, self.camera, self.audio, self.radio, self.follower, self.people, self.music, self.index, self.home, sleep_cfg=cfg.sleep, faces=self.faces, colors=self.colors, name=cfg.robot_name(),
                            profiles=self.profiles)
         self.brain.timeline = self.timeline
+        self.usb = UsbGuard(cfg.camera.usb_recover, self.camera, self.drive.stop, self.listener, sim=sim,      # the Pi 4's USB fault (manual 17)
+                            on_event=lambda **kw: self.timeline.record("usb", **kw),
+                            alert=lambda text, priority: self.alerts.notify("camera", text, priority))
 
     def _make_radio(self, rc):
         if not rc.enabled:
@@ -336,6 +340,7 @@ class Controller:
         def vision():
             self.camera.watch(self.cfg.camera.restart_after_s, self.camera_stuck)
             self.home.attach_camera(self.camera, self.drive)
+            self.usb.start()
 
         steps = [("the AI", self.brain.start), ("camera watch and room tags", vision)]
         if self.gamepad:
@@ -1196,6 +1201,7 @@ class Controller:
     def shutdown(self) -> None:
         log.info("Shutting down")
         self._staging_halt.set()
+        self.usb.stop()
         self.follower.stop("shutting down")
         self.stop_color_follow("shutting down")
         self.routines.stop()
