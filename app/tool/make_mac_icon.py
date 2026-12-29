@@ -2,8 +2,7 @@
 """Make the Mac app's icon from a 1024 x 1024 logo.
 
     pip install pillow
-    python3 app/tool/make_mac_icon.py                       # uses the Liquid Glass export if there is one, else temp/bob-app_logo.png
-    python3 app/tool/make_mac_icon.py path/to/logo.png
+    python3 app/tool/make_mac_icon.py path/to/logo.png      # (the logo isn't in the repository)
 
 A plain square picture is put in Apple's standard icon shape (a rounded square with a margin and a soft shadow, as macOS expects).
 A picture that already has its own rounded shape (transparent corners, like an Icon Composer export) is only shrunk onto the
@@ -15,9 +14,10 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter
 
+if len(sys.argv) != 2:
+    sys.exit(__doc__)
 ROOT = Path(__file__).resolve().parent.parent.parent
-GLASS = ROOT / "temp" / "Bobapplogo-liquidglass Exports" / "Bobapplogo-liquidglass-iOS-Default-1024@1x.png"
-SRC = Path(sys.argv[1]) if len(sys.argv) > 1 else (GLASS if GLASS.exists() else ROOT / "temp" / "bob-app_logo.png")
+SRC = Path(sys.argv[1])
 OUT = ROOT / "app" / "macos" / "Runner" / "Assets.xcassets" / "AppIcon.appiconset"
 
 img = Image.open(SRC).convert("RGBA")

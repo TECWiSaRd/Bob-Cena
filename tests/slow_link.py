@@ -27,9 +27,8 @@ TICK_S, PATIENCE_S = 0.25, 1.5                              # as in the app: the
 moved: list[float] = []
 
 
-def bob(picture_kb: float):
+def bob(base: Path, picture_kb: float):
     """(his secure port, a paired device's token)"""
-    base = Path(tempfile.mkdtemp())
     cfg = config.StreamConfig()
     cfg.host, cfg.port, cfg.https_port, cfg.bonjour = "127.0.0.1", 0, 0, False
     camera = SimpleNamespace(capture_jpeg=lambda: struct.pack("d", time.monotonic()) + random.randbytes(int(picture_kb * 1024)))
@@ -92,8 +91,8 @@ class App:
                 pass
 
 
-async def main(picture_kb: float, seconds: float) -> dict:
-    app = App(*bob(picture_kb))
+async def main(base: Path, picture_kb: float, seconds: float) -> dict:
+    app = App(*bob(base, picture_kb))
     others = [asyncio.ensure_future(app.poll()), asyncio.ensure_future(app.watch())]
     await asyncio.sleep(3)                                  # the picture is up before anyone drives
     start = time.monotonic()
@@ -109,5 +108,6 @@ async def main(picture_kb: float, seconds: float) -> dict:
 
 
 if __name__ == "__main__":
-    print(json.dumps(asyncio.run(main(float(sys.argv[1]), float(sys.argv[2])))), flush=True)
+    with tempfile.TemporaryDirectory() as folder:
+        print(json.dumps(asyncio.run(main(Path(folder), float(sys.argv[1]), float(sys.argv[2])))), flush=True)
     os._exit(0)                                             # (his server's threads are still waiting for the app)

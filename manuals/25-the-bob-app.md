@@ -19,7 +19,7 @@ his recent tasks. Scroll back up and everything returns. Let go half way and it 
 tap one to open that section, and tap it again (or tap the BOB name) to go back home. It follows your device's light or dark setting by default; under **More, Appearance** you can force **Light** or **Dark**, or go back to **Auto** (follow the device). The choice is remembered.
 
 The welcome uses the name you give when you pair (or "Adam" from a device called "Adam's Mac"); change it under More. The fonts are bundled
-(open licences, `app/assets/fonts`). The look is based on `temp/bobapp-homereference.png`.
+(open licences, `app/assets/fonts`).
 
 | Section | |
 |---|---|

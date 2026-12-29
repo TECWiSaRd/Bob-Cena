@@ -23,7 +23,8 @@ CI builds are signed with the fixed release key from the `BOB_KEY*` GitHub secre
 **Releasing** (ask the owner first): set the version in those three files, run all the tests, push, build `main` by hand (`gh workflow run
 build-app.yml --ref main`, about 16 minutes) and check the files (version, signing key, the Mac app's signature). Then `gh release create NN.N
 Bob-android.apk Bob-mac.zip --target main --title "NN.N: Name" --notes-file ...`. Publishing starts the same build again, which would swap the files for new ones
-later: cancel it, or an app that has already read the old checksum refuses the update.
+later: cancel it, or an app that has already read the old checksum refuses the update. When GitHub has no free Mac machine it cancels that job after 15 minutes: ask again with
+`gh run rerun ID --failed`.
 
 On Android the download lands in the app's code cache, which can't be shared, so `MainActivity.kt` moves it to `cache/updates/` for Android's installer. The Dart
 tests use a pretend installer: try a change to this on a real or virtual Android 7 and a new one (both were broken until 2026-12-29).
@@ -42,7 +43,7 @@ main). Edit the manuals, never the generated wiki pages; hand-made wiki pages an
    `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>` and push to `main`. The owner usually says "commit and push".
 4. **Secrets never go in the repo**: `.env`, `certs/`, `devices.json`, `usage.json`, `memory.json`, `people.json`, `tuning.json`,
    `config.local.toml`, `logs/`, `.bob-running`, `temp/` are all gitignored. `.env.example` holds placeholders only.
-5. **Do not track `temp/`.** The owner keeps the release plan (`temp/26.11.md`) and design references/logos there on purpose. Don't move it.
+5. **Do not track `temp/`.** The owner keeps the release plan (`temp/26.11.md`) and the roadmap (`temp/ROADMAP.md`) there on purpose. Don't move them.
 6. Match the surrounding code (comment density, naming, idiom). Plain, friendly wording in user-facing text and manuals; the audience is
    the owner and non-expert friends.
 
@@ -84,7 +85,7 @@ Python (top level, stdlib + `anthropic`; hardware libs come from apt on the Pi a
 | `alerts.py` | heartbeat (dead man's switch) + ntfy-style push messages; unclean-stop detection |
 | `sleepmode.py` / `change.py` / `usage.py` / `startup.py` / `timeline.py` / `index.py` / `selfcheck.py` / `gamepad.py` / `music.py` / `radio.py` | sleep mode; think-only-on-change gate; all-time cost ledger; staggered startup; event timeline; SQLite FTS5 search; `/check`; Xbox controller; Bluetooth/AirPlay; Bluetooth/Wi-Fi robot-to-robot link |
 
-3D prints: `prints/` (carpet wheel for TT motors with a TPU tyre and a shaft-fit test; a carpet skid replacing the ball caster, including a no-nuts version for #6 self-tappers in slots). Each STL comes from the `.py` next to it (`manifold3d`, `trimesh`); change a number and rerun. The owner printed the 50.8 mm no-nuts skid (December 2026): it holds, but its dome is rough on carpet, so `slider_mount.py` makes a mount for a 5 inch furniture slider instead (waiting for the groove's measurements; not printed). `gap_gauge.py` makes sticks for measuring a gap: the owner has no millimetre ruler, so ask for inches.
+3D prints: `prints/` (carpet wheel for TT motors with a TPU tyre and a shaft-fit test; a carpet skid replacing the ball caster, including a no-nuts version for #6 self-tappers in slots). Each STL comes from the `.py` next to it (`manifold3d`, `trimesh`); change a number and rerun. The owner printed the 50.8 mm no-nuts skid (December 2026): it holds, but its dome is rough on carpet, so `slider_mount.py --gap 3.5 --deep 6.35 --base 3.2 --foam 11.1` makes a mount for the owner's 5 inch furniture slider instead (its test ring fits; the mount itself is not tried yet). `gap_gauge.py` makes sticks for measuring a gap: the owner has no millimetre ruler, so ask for inches.
 Camera: libcamera lists USB webcams too, so `_CsiSource` takes only a ribbon camera (`_ribbon_camera`) and a webcam goes to `_UsbSource`. In December 2026 Bob runs a Lenovo Essential FHD webcam at 640x360 with `fov_deg = 87` (from its 95 degree diagonal, not measured) in his `config.local.toml`, until a new Camera Module arrives.
 
 Scripts: `install.sh` (+ `--service`), `install_remote.sh`, `install_power.sh`, `install_usb_reset.sh`, `install_music.sh`, `install_vitals.sh` (recorder + hardware
@@ -114,8 +115,9 @@ dart format lib test && dart fix --apply                              # keep ana
 
 Android: releases come from GitHub Actions (they need the key). A test build works on this Mac with Java 17 (Android Studio's own Java is too new for this Gradle):
 `cd app/android && JAVA_HOME=/Library/Java/JavaVirtualMachines/temurin-17.jdk/Contents/Home ./gradlew assembleDebug -Ptarget=lib/main.dart -Ptarget-platform=android-arm64`.
-Android icon: `python3 app/tool/make_android_icon.py` (needs Pillow; adaptive, with a one-colour version, from `temp/bob-app_logo.png`).
-Mac icon: `python3 app/tool/make_mac_icon.py` (needs Pillow); the Liquid Glass `.icon` lives at `app/macos/Runner/AppIcon.icon`.
+Android icon: `python3 app/tool/make_android_icon.py LOGO.png` (needs Pillow; adaptive, with a one-colour version).
+Mac icon: `python3 app/tool/make_mac_icon.py LOGO.png` (needs Pillow); the Liquid Glass `.icon` lives at `app/macos/Runner/AppIcon.icon`.
+The 1024 x 1024 logo isn't in the repository: ask the owner for it.
 
 Deploy to the Pi: `./deploy.sh` (never the old long rsync; it would send the 1 GB `app/` folder and `.git`), then `sudo systemctl restart bob`.
 After pulling: `./install.sh --service && sudo systemctl daemon-reload` if `bob.service` changed.
