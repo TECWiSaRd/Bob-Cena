@@ -167,6 +167,7 @@ class Listener(threading.Thread):
         self._terminated = None      # the recorder we last told to stop
         self._model = None
         self._failures = 0
+        self.gave_up = False         # switched itself off because the microphone kept failing (not because someone asked)
         self._want_on = cfg.enabled
         self.wake_engine = cfg.wake_engine.lower()
         self.wake_threshold = cfg.wake_threshold
@@ -195,6 +196,7 @@ class Listener(threading.Thread):
             if (why := self.problem()):
                 return why
             self._failures = 0
+        self.gave_up = False
         self.on = on
         if on and self._model is None and not self._preloading:
             self._preloading = True            # load the speech model now, not when the first sentence arrives (seconds)
@@ -208,6 +210,13 @@ class Listener(threading.Thread):
             return "microphone off"
         return ("microphone on (hands-free: just talk)" if self.mode == "hands-free"
                 else "microphone on (push-to-talk: press Tab or /talk to start and stop)")
+
+    def recover(self) -> bool:
+        """The microphone may be back (the Pi's USB was reset): listen again, but only if it was a fault that ended it."""
+        if not self.gave_up:
+            return False
+        log.info("Trying the microphone again: %s", self.set_enabled(True))
+        return self.on
 
     def set_mode(self, name: str) -> str:
         mode = MODES.get(name.lower())
@@ -517,6 +526,7 @@ class Listener(threading.Thread):
                     log.error("Giving up on the microphone - fix it, then /listen on")
                     self.on = False
                     self.state = "off"
+                    self.gave_up = True
                 else:
                     time.sleep(2)
 

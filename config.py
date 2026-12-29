@@ -68,6 +68,7 @@ class CameraConfig:
     height: int = 480
     jpeg_quality: int = 80
     rotate_180: bool = False
+    usb_recover: bool = True     # Pi 4 only: if everything on USB drops out, reset the USB chip and carry on (manual 17). Needs ./install_usb_reset.sh once
     restart_after_s: float = 15.0   # if the camera driver hangs this long, stop the wheels and restart Bob (0 = never). Needs the service
     fov_deg: float = 62.0        # horizontal field of view: Pi Camera v2 ~62, Camera Module 3 ~66, most webcams 60-78
 

@@ -670,14 +670,20 @@ class _CsiSource:
 
 class _UsbSource:
     """USB webcam via V4L2 + OpenCV. A reader thread keeps the newest frame so
-    captures are never stale (V4L2 otherwise hands back old buffered frames)."""
+    captures are never stale (V4L2 otherwise hands back old buffered frames).
+
+    A webcam that stops sending pictures (unplugged, or the Pi's USB dropped out) is let go of, and the same thread looks
+    for it until it is back. Letting go matters: Linux gives a webcam a new number while its old one is still in use."""
 
     name = "USB camera"
+    LOST_S = 5.0        # no pictures for this long means the webcam is gone
+    LOOK_S = 2.0        # how often to look for it then
 
     def __init__(self, cfg):
         import cv2  # apt: python3-opencv
 
         self._cv2, self.cfg = cv2, cfg
+        self.lost = False
         self._cap = None
         self._frame = None
         self._ts = 0.0
@@ -694,11 +700,25 @@ class _UsbSource:
             raise RuntimeError(f"/dev/video{cfg.device} opened but sent no frames")
         time.sleep(0.5)  # let auto-exposure settle
 
+    DEV = Path("/dev")
+
+    def _number(self) -> int | None:
+        """Which /dev/videoN the webcam is now: the one in the settings, or, when that is gone and just one webcam is plugged in, that one."""
+        if (self.DEV / f"video{self.cfg.device}").exists():
+            return self.cfg.device
+        cams = list(self.DEV.glob("v4l/by-id/usb-*-video-index0"))
+        found = re.fullmatch(r"video(\d+)", cams[0].resolve().name) if len(cams) == 1 else None
+        return int(found.group(1)) if found else None
+
     def _open(self):
         cv2, cfg = self._cv2, self.cfg
-        cap = cv2.VideoCapture(cfg.device, cv2.CAP_V4L2)
+        number = self._number()
+        if number is None:                       # (asking OpenCV for a webcam that isn't there fills the log)
+            raise RuntimeError(f"there is no /dev/video{cfg.device}")
+        cap = cv2.VideoCapture(number, cv2.CAP_V4L2)
         if not cap.isOpened():
-            raise RuntimeError(f"can't open /dev/video{cfg.device}")
+            cap.release()
+            raise RuntimeError(f"can't open /dev/video{number}")
         cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))  # raw YUYV is slow over USB
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, cfg.width)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cfg.height)
@@ -706,16 +726,46 @@ class _UsbSource:
         self._cap = cap
 
     def _reader(self):
+        good = time.monotonic()                  # when the last picture came, or the webcam was last opened
         while self._run.is_set():
-            ok, frame = self._cap.read()
+            if self._cap is None:                # it went away: look for it now and then
+                try:
+                    self._open()
+                    good = time.monotonic()
+                except Exception:
+                    self._pause(self.LOOK_S)
+                continue
+            try:
+                ok, frame = self._cap.read()
+            except Exception:                    # a webcam pulled out mid-picture must not end this thread
+                ok, frame = False, None
             if ok:
                 self._frame, self._ts = frame, time.monotonic()
+                good = self._ts
+                if self.lost:
+                    self.lost = False
+                    log.info("The webcam is back")
+            elif time.monotonic() - good > self.LOST_S:
+                if not self.lost:
+                    self.lost = True
+                    log.warning("The webcam stopped sending pictures (unplugged, or the Pi's USB dropped out). Looking for it...")
+                self._cap.release()
+                self._cap = None
+                self._pause(self.LOOK_S)
             else:
                 time.sleep(0.05)
+
+    def _pause(self, seconds: float) -> None:
+        end = time.monotonic() + seconds
+        while self._run.is_set() and time.monotonic() < end:
+            time.sleep(0.05)
 
     def start(self):
         if self._thread and self._thread.is_alive():  # a previous stop() timed out; let it finish first
             self._thread.join(3)
+            if self._thread.is_alive():          # two readers on one webcam can crash
+                raise RuntimeError("the webcam is still busy; try again in a few seconds")
+        self.lost = False
         if self._cap is None:
             self._open()
         self._frame = None
@@ -768,26 +818,48 @@ class Camera:
         self.last_error = ""                      # why the latest picture failed, for /check
         self._closing = threading.Event()
         self.enabled = True
+        self._sim = sim
         if sim:
             log.info("[sim] camera disabled - Bob is blind")
             return
+        self._open_any()
+
+    def _open_any(self) -> bool:
+        cfg = self.cfg
         order = {"csi": [_CsiSource], "usb": [_UsbSource]}.get(cfg.source, [_CsiSource, _UsbSource])
         for factory in order:
             try:
                 self._src = factory(cfg)
                 log.info("Camera ready: %s (%dx%d)", self._src.name, cfg.width, cfg.height)
-                return
+                return True
             except Exception as e:
                 log.warning("%s unavailable (%s)", factory.name, e)
         log.warning("No working camera - Bob is blind")
+        return False
 
     @property
     def available(self) -> bool:
         return self._src is not None
 
+    @property
+    def lost(self) -> bool:
+        """Has a webcam that worked stopped sending pictures? (It is being looked for, and comes back by itself.)"""
+        return bool(self.enabled and getattr(self._src, "lost", False))
+
+    def find(self) -> bool:
+        """Look again for a camera when none was found at the start. Leaves a camera that is there, or switched off, alone."""
+        if self._src is not None or self._sim or not self.enabled or self._closing.is_set():
+            return self._src is not None
+        if not self._lock.acquire(timeout=1.0):
+            return False
+        try:
+            return self._src is not None or self._open_any()
+        finally:
+            self._lock.release()
+
     def watch(self, restart_after: float, on_stuck, poll: float = 1.0) -> None:
         """Call `on_stuck(seconds)` once if one picture stays pending for `restart_after` seconds."""
-        if restart_after <= 0 or self._src is None:
+        if restart_after <= 0 or (self._sim and self._src is None):
             return
 
         def loop():
@@ -852,6 +924,8 @@ class Camera:
                     log.warning("Camera %s failed: %s", "start" if on else "stop", e)
                     if on:
                         return False
+            elif self._src is None and on and not self._sim:
+                self._open_any()                 # none was found at the start; perhaps it is plugged in now
             self.enabled = on
             return True
         finally:

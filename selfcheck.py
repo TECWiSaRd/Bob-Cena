@@ -55,6 +55,8 @@ def run_checks(ctrl, base: Path, run=_run, read=_read, which=shutil.which) -> li
         add(WARN, "camera", "switched off: /camera on")
     elif getattr(cam, "stalled", False):
         add(FAIL, "camera", "NOT RESPONDING: a picture has been pending for seconds. Restart Bob; reboot the Pi if it repeats")
+    elif getattr(cam, "lost", False):
+        add(FAIL, "camera", "the webcam stopped sending pictures; Bob is looking for it. Is it plugged in? (lsusb)")
     else:
         jpeg = cam.capture_jpeg()
         if jpeg:
@@ -209,6 +211,11 @@ def run_checks(ctrl, base: Path, run=_run, read=_read, which=shutil.which) -> li
         else:
             ok, why = power.capable()
             add(OK if ok else WARN, "power off", f"/shutdown works ({why}); allowed for: {', '.join(ctrl.cfg.power.who)}" if ok else why)
+
+    usb = getattr(ctrl, "usb", None)
+    if usb is not None:
+        level, detail = usb.check()
+        add({"ok": OK, "warn": WARN, "off": OFF, "fail": FAIL}[level], "usb rescue", detail)
 
     pad = getattr(ctrl, "gamepad", None)
     if pad is None:

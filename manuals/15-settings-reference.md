@@ -86,6 +86,7 @@ See [Camera, stream and dashboard](07-camera-stream-and-dashboard.md).
 | `width`, `height` | 640, 480 | picture size |
 | `jpeg_quality` | 80 | picture compression, 1-100 |
 | `rotate_180` | false | turn the picture upside down (for a camera mounted that way) |
+| `usb_recover` | true | Pi 4 only: if everything on USB drops out, reset the USB chip and carry on without restarting. Needs `./install_usb_reset.sh` once ([troubleshooting](17-troubleshooting.md)) |
 | `restart_after_s` | 15.0 | if the camera driver hangs this long, Bob stops the wheels and restarts himself (only when started by the service; 0 = never) |
 | `fov_deg` | 62.0 | the camera's horizontal field of view in degrees. Used by following and calibration |
 

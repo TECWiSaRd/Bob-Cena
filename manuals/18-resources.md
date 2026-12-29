@@ -27,6 +27,7 @@ Everything is in the project folder (`~/bob` on the Pi).
 | `install_vitals.sh` | a recorder of the Pi's vital signs, and an optional hardware watchdog, for tracking down freezes | [17](17-troubleshooting.md) |
 | `gamepad.py` | driving with an Xbox controller | [22](22-xbox-controller.md) |
 | `power.py`, `install_power.sh` | powering the Pi off (`/shutdown`) and the one-line permission it needs | [21](21-powering-off.md) |
+| `usbguard.py`, `bob-usb-reset.sh`, `install_usb_reset.sh` | getting a Pi 4's USB back when all of it drops out | [17](17-troubleshooting.md) |
 | `access.py` | per-person dashboard tokens tied to Wi-Fi networks | [07](07-camera-stream-and-dashboard.md) |
 | `remote.py`, `install_remote.sh` | the shared console (server, the `bob-console` viewer, and its installer) | [20](20-shared-console.md) |
 | `home.py` | the Home Assistant lights and Bob's room | [19](19-home-assistant.md) |

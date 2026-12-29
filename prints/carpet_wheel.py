@@ -83,10 +83,10 @@ def fit_test():
     return body, fits
 
 
-def save(name, solid):
+def save(name, solid, pieces=1):
     m = solid.to_mesh()
     mesh = trimesh.Trimesh(m.vert_properties[:, :3], m.tri_verts, process=True)
-    assert mesh.is_watertight and mesh.is_winding_consistent and len(mesh.split()) == 1, f"{name} isn't one closed solid"
+    assert mesh.is_watertight and mesh.is_winding_consistent and len(mesh.split()) == pieces, f"{name} isn't {pieces} closed solid(s)"
     assert abs(mesh.bounds[0][2]) < 1e-6, f"{name} doesn't sit on the bed"
     mesh.export(OUT / name)
     print(f"{name}: {np.round(mesh.extents, 1)} mm, {mesh.volume / 1000:.1f} cm3")

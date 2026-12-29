@@ -4,9 +4,8 @@ For when there is no good Wi-Fi: an event hall, a field, a hotspot that dropped.
 apart, with no network at all. It can **drive, stop, show his status, run the same short list of commands the app uses over Wi-Fi, and press the emergency stop**. It cannot
 send video (Bluetooth is far too slow for a picture), so on a Bluetooth link you steer by looking at the robot.
 
-> **Status: built, but not yet tried on real Bluetooth.** Bob's side and the app's side are both built, and tested against each other with a pipe standing in for the radio (the app's own code
-> talking to Bob's real protocol code). Nobody has yet tried it over a real Bluetooth link, and the Android part has never been built. **Please test it at home before you rely on it**, with
-> the check tool below first and then the app. For an event, also have the Xbox controller (manual 22) or a phone hotspot as a second way.
+> **Status: works on a real Bob.** The owner drove him over Bluetooth from the app on 28 December 2026 and it worked well. How far it reaches, and how it does in a crowded hall, hasn't been
+> measured: **try it in the place you mean to use it**, and for an event have the Xbox controller (manual 22) or a phone hotspot as a second way.
 
 ## In the app
 
