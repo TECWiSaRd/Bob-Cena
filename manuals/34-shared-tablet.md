@@ -16,7 +16,8 @@ your Claude key. After a few minutes with nobody touching it, or when you tap **
    ```
 
    In the Bob app on the tablet, choose Add Bob and enter the code. (A device that's already paired can become shared instead:
-   `/devices share NAME on`. `/devices share NAME off` makes it personal again.)
+   `/devices share NAME on`. `/devices share NAME off` makes it personal again; if it was paired as a shared tablet it is then nobody's, so say whose it is:
+   `/devices claim NAME for PERSON`.)
 
 2. **Give people PINs** (4 to 8 digits). Each person sets their own:
    - on **their own** phone or computer, in the Bob app: **More, Tablet PIN**; or

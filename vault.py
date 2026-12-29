@@ -495,8 +495,8 @@ def migrate(base: Path, seal, vault_path: Path | None = None, devices_path: Path
             devices_doc = json.loads(devices_path.read_text())
             for ident, info in devices_doc.get("devices", {}).items():
                 if info.get("ble_key"):
-                    from blecodec import short_id
-                    ble[f"BLE_KEY:{short_id(ident)}"] = info["ble_key"]
+                    from appapi import ble_vault_name
+                    ble[ble_vault_name(ident, info)] = info["ble_key"]
         except (OSError, ValueError, AttributeError):
             devices_doc = None
     moving.update(ble)

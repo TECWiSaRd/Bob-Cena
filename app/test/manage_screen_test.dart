@@ -92,6 +92,7 @@ class FakeBob implements ManageApi {
   Future<Map<String, dynamic>> adminDevices() async => {
     'devices': devices,
     'pins': pins,
+    'people': ['adam', 'Kai'],
     'lock_after': 300,
   };
 
@@ -105,6 +106,11 @@ class FakeBob implements ManageApi {
       ];
     }
     if (body['op'] == 'clear_pin') pins = [];
+    for (final d in devices) {
+      if (d['name'] != body['name']) continue;
+      if (body['op'] == 'rename') d['name'] = body['to'];
+      if (body['op'] == 'claim') d['person'] = body['person'];
+    }
     return 'done';
   }
 
@@ -202,8 +208,8 @@ Widget page(ManageApi api, {AppState? state}) => ChangeNotifierProvider(
   child: MaterialApp(home: ManageScreen(api: api)),
 );
 
-Future<FakeBob> open(WidgetTester t) async {
-  final bob = FakeBob();
+Future<FakeBob> open(WidgetTester t, [FakeBob? given]) async {
+  final bob = given ?? FakeBob();
   t.view.physicalSize = const Size(900, 1800);
   t.view.devicePixelRatio = 1.0;
   addTearDown(t.view.resetPhysicalSize);
@@ -474,6 +480,83 @@ void main() {
       expect(bob.ops.last, {'op': 'clear_pin', 'name': 'Kai'});
     },
   );
+
+  testWidgets('devices: rename one', (t) async {
+    final bob = await open(t);
+    await t.tap(find.byKey(const Key('tab-devices')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key("device-menu-Kai's phone")));
+    await t.pumpAndSettle();
+    expect(
+      find.text('Say whose it is'),
+      findsNothing,
+      reason: "it is somebody's already",
+    );
+    await t.tap(find.text('Rename'));
+    await t.pumpAndSettle();
+    final field = find.byKey(const Key('name-field'));
+    expect(t.widget<TextField>(field).controller!.text, "Kai's phone");
+    await t.enterText(field, '   ');
+    await t.pump();
+    await t.tap(find.byKey(const Key('name-ok'))); // empty: nothing happens
+    await t.pumpAndSettle();
+    expect(bob.ops, isEmpty);
+    await t.enterText(field, " Kai's Pixel ");
+    await t.pump();
+    await t.tap(find.byKey(const Key('name-ok')));
+    await t.pumpAndSettle();
+    expect(bob.ops, [
+      {'op': 'rename', 'name': "Kai's phone", 'to': "Kai's Pixel"},
+    ]);
+    expect(find.byKey(const Key("device-Kai's Pixel")), findsOneWidget);
+  });
+
+  testWidgets("devices: say whose an old one is, only when it is nobody's", (
+    t,
+  ) async {
+    final bob = await open(
+      t,
+      FakeBob()
+        ..devices = [
+          {
+            'name': 'Old phone',
+            'shared': false,
+            'person': null,
+            'minutes_ago': 9,
+          },
+          {
+            'name': 'ThinkCentre',
+            'shared': false,
+            'driver': true,
+            'person': null,
+            'minutes_ago': 9,
+          },
+          {'name': 'Kitchen', 'shared': true, 'person': null, 'minutes_ago': 9},
+        ],
+    );
+    await t.tap(find.byKey(const Key('tab-devices')));
+    await t.pumpAndSettle();
+    for (final other in ['ThinkCentre', 'Kitchen']) {
+      await t.tap(find.byKey(Key('device-menu-$other')));
+      await t.pumpAndSettle();
+      expect(find.text('Say whose it is'), findsNothing, reason: other);
+      await t.tapAt(const Offset(5, 5));
+      await t.pumpAndSettle();
+    }
+    await t.tap(find.byKey(const Key('device-menu-Old phone')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Say whose it is'));
+    await t.pumpAndSettle();
+    expect(find.text('Whose is Old phone?'), findsOneWidget);
+    await t.tap(find.byKey(const Key('name-Kai')));
+    await t.pump();
+    await t.tap(find.byKey(const Key('name-ok')));
+    await t.pumpAndSettle();
+    expect(bob.ops, [
+      {'op': 'claim', 'name': 'Old phone', 'person': 'Kai'},
+    ]);
+    expect(find.text('for Kai · used 9 min ago'), findsOneWidget);
+  });
 
   testWidgets('cancelling a confirmation changes nothing', (t) async {
     final bob = await open(t);

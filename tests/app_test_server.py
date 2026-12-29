@@ -73,6 +73,10 @@ def main() -> None:
     srv = stream.StreamServer(cfg, SimpleNamespace(capture_jpeg=picture), base=base)
     ctrl = FakeController()
     srv.controller = ctrl
+    ctrl.stream, ctrl.identity = srv, Identity("adam", lambda: ["sam"])
+    import bob
+    for name in ("known_people", "rename_device", "claim_device"):      # Bob's own code for these, not a stand-in
+        setattr(ctrl, name, getattr(bob.Controller, name).__get__(ctrl))
     from profiles import Profiles
     ctrl.profiles = Profiles(base / "profiles.toml", "adam")          # the owner is adam: a device paired for adam is the owner
     import history
@@ -109,6 +113,10 @@ def main() -> None:
             print(json.dumps({"ok": True}), flush=True)
         elif word == "handled":
             print(json.dumps({"handled": ctrl.handled, "moves": ctrl.moves, "moved_at": ctrl.moved_at, "clock": time.monotonic()}), flush=True)
+        elif word == "viewers":
+            print(json.dumps({"viewers": srv.clients}), flush=True)
+        elif word == "whose-nobodys":                      # a device paired before people were recorded
+            print(json.dumps({"name": srv.devices.add("Old phone")[0]}), flush=True)
         elif word.startswith("profile-file "):
             from profiles import Profiles
             ctrl.profiles = Profiles(Path(word[len("profile-file "):]), "adam")
