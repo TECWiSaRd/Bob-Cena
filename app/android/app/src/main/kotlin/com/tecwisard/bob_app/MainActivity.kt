@@ -2,6 +2,7 @@ package com.tecwisard.bob_app
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -20,15 +21,16 @@ class MainActivity : FlutterActivity() {
                 }
                 try {
                     val path = call.argument<String>("path") ?: throw IllegalArgumentException("no path")
-                    if (!packageManager.canRequestPackageInstalls()) {
-                        // First time only: Android makes you allow this app to install apps, in its own settings page.
+                    // Android 8 and newer: the first time, you have to allow this app to install apps, in Android's own settings page.
+                    // Older Android has one switch for every app ("Unknown sources"), and its installer says so itself when that is off.
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
                         startActivity(
                             Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
                         )
                         result.success(false)
                         return@setMethodCallHandler
                     }
-                    val uri = FileProvider.getUriForFile(this, "$packageName.updates", File(path))
+                    val uri = FileProvider.getUriForFile(this, "$packageName.updates", shared(File(path)))
                     val intent = Intent(Intent.ACTION_VIEW).apply {
                         setDataAndType(uri, "application/vnd.android.package-archive")
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -39,5 +41,21 @@ class MainActivity : FlutterActivity() {
                     result.error("install", e.message ?: "could not start the installer", null)
                 }
             }
+    }
+
+    /**
+     * Moves the download into the one folder Android's installer may read from (res/xml/update_paths.xml), and clears out the update before it.
+     * Dart's temporary folder is not that folder: on Android it is the app's code cache, which can't be shared.
+     */
+    private fun shared(download: File): File {
+        val folder = File(cacheDir, "updates")
+        folder.deleteRecursively()
+        folder.mkdirs()
+        val apk = File(folder, "Bob.apk")
+        if (!download.renameTo(apk)) {
+            download.copyTo(apk, overwrite = true)
+            download.delete()
+        }
+        return apk
     }
 }

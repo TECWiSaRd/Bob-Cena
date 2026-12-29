@@ -170,6 +170,7 @@ newer one, an **Update** button appears. You never need the browser:
   sandbox** (a sandboxed app can't replace itself); it still only talks to the Bob you paired, and still pins his certificate.
 - **Android:** the app downloads the update and hands it to Android's installer. Android always asks you to tap **Install**; no app
   can skip that. The first time, Android also asks you to allow Bob to install apps (a settings page opens; switch it on and tap Update again).
+  Android 7 has one switch for all apps instead, **Unknown sources**, and says so itself when it is off.
 - If something is missing (no file for your device, or a download that doesn't match its checksum) the app tells you and installs nothing.
 
 On Android, an update only installs over the old app if both were signed with the same key, and with a higher build number.

@@ -25,6 +25,9 @@ build-app.yml --ref main`, about 16 minutes) and check the files (version, signi
 Bob-android.apk Bob-mac.zip --target main --title "NN.N: Name" --notes-file ...`. Publishing starts the same build again, which would swap the files for new ones
 later: cancel it, or an app that has already read the old checksum refuses the update.
 
+On Android the download lands in the app's code cache, which can't be shared, so `MainActivity.kt` moves it to `cache/updates/` for Android's installer. The Dart
+tests use a pretend installer: try a change to this on a real or virtual Android 7 and a new one (both were broken until 2026-12-29).
+
 **Wiki:** the GitHub wiki is generated from `manuals/` by `tools/make_wiki.py` (published by `.github/workflows/wiki.yml` on every push to
 main). Edit the manuals, never the generated wiki pages; hand-made wiki pages and uploads are left alone. A dead link in a manual stops the build.
 
@@ -109,7 +112,8 @@ FLUTTER_XCODE_ARCHS=arm64 flutter build macos --release               # the univ
 dart format lib test && dart fix --apply                              # keep analyze clean
 ```
 
-Android cannot be built on this Mac (no command-line tools); GitHub Actions is meant to build it.
+Android: releases come from GitHub Actions (they need the key). A test build works on this Mac with Java 17 (Android Studio's own Java is too new for this Gradle):
+`cd app/android && JAVA_HOME=/Library/Java/JavaVirtualMachines/temurin-17.jdk/Contents/Home ./gradlew assembleDebug -Ptarget=lib/main.dart -Ptarget-platform=android-arm64`.
 Android icon: `python3 app/tool/make_android_icon.py` (needs Pillow; adaptive, with a one-colour version, from `temp/bob-app_logo.png`).
 Mac icon: `python3 app/tool/make_mac_icon.py` (needs Pillow); the Liquid Glass `.icon` lives at `app/macos/Runner/AppIcon.icon`.
 
