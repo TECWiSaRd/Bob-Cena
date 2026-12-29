@@ -881,9 +881,53 @@ class Controller:
             if len(words) < 2:
                 return "usage: /devices remove NAME"
             return f"removed {words[1]}: it has to pair again" if store.remove(words[1]) else f"no paired device called {words[1]}"
+        if words and words[0].lower() in ("rename", "claim"):
+            if role != "owner":
+                return f"only the owner can {words[0].lower()} a device"
+            rename = words[0].lower() == "rename"
+            text, joint = words[1] if len(words) > 1 else "", " to " if rename else " for "
+            # Names can hold the joining word too ("Notes for Kai"), so the longest name that is a paired device wins.
+            cuts = [m.start() for m in re.finditer(joint, text, re.IGNORECASE)]
+            cut = next((i for i in reversed(cuts) if store.find(text[:i].strip())), cuts[0] if cuts else None)
+            if cut is None:
+                return "usage: /devices rename NAME to NEW NAME" if rename else "usage: /devices claim NAME for PERSON"
+            return (self.rename_device if rename else self.claim_device)(text[:cut].strip(), text[cut + len(joint):].strip())
         rows = store.describe()
         return ("Paired devices:\n  " + "\n  ".join(rows) if rows else "No devices are paired. /pair makes a code.") + \
-            "\n  (/devices remove NAME to take one out; /devices share NAME on|off for a tablet everyone uses)"
+            "\n  (/devices remove NAME to take one out; /devices rename NAME to NEW NAME; /devices claim NAME for PERSON when it is nobody's yet;" \
+            "\n   /devices share NAME on|off for a tablet everyone uses)"
+
+    def known_people(self) -> list[str]:
+        """Names worth offering when saying whose a device is: the Pi's logins, people with a profile, and people with a device."""
+        names = {n.casefold(): n for n in self.identity.logins()}
+        devices = self.stream.devices.listing() if self.stream else []
+        for n in [*self.profiles.document()["people"], *(d["person"] for d in devices if d["person"])]:
+            names.setdefault(n.casefold(), n)
+        return sorted(names.values(), key=str.casefold)
+
+    def rename_device(self, name: str, to: str) -> str:
+        """Give a paired device another name (owner only: checked by whoever calls this)."""
+        store = self.stream.devices
+        hit = store.find(name)
+        info = next((d for d in store.listing() if d["name"] == hit), None)
+        if info and not (info["person"] or info["shared"]) and to.strip().casefold() in {p.casefold() for p in self.known_people()}:
+            # A device that is nobody's yet is judged by its own name, so this would quietly give it that person's limits.
+            return f"{to.strip()} is a person's name. To make {hit} theirs: /devices claim {hit} for {to.strip()}"
+        try:
+            old, new = store.rename(name, to)
+        except ValueError as e:
+            return str(e)
+        self.stream.device_renamed(old)
+        return f"{old} is now called {new}"
+
+    def claim_device(self, name: str, person: str) -> str:
+        """Say whose a device is that belongs to nobody yet (owner only: checked by whoever calls this)."""
+        try:
+            who = self.identity.resolve(person)
+            hit = self.stream.devices.claim(name, who)
+        except ValueError as e:                     # (an IdentityError is one too)
+            return str(e)
+        return f"{hit} is now for {who.label}"
 
     def check_command(self) -> str | None:
         """/check can take many seconds (network lookups, the camera), so it runs beside the console, never inside it."""

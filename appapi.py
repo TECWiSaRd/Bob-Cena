@@ -59,10 +59,21 @@ def server_proof(code: str, nonce: str, fingerprint: str, token: str) -> str:
     return _hmac(normalize_code(code), f"pair-server|{nonce}|{fingerprint}|{token}")
 
 
-def ble_vault_name(ident: str) -> str:
-    """Where a device's Bluetooth key is filed in the vault: by its short id, since device names can hold any character."""
+def ble_id(ident: str, info: dict | None = None) -> str:
+    """The short id a device goes by in Bluetooth messages. It comes from the name it was paired under and stays the same when the
+    device is renamed: its app remembers it, and its key is filed under it."""
     from blecodec import short_id
-    return f"BLE_KEY:{short_id(ident)}"
+    return str((info or {}).get("ble_id") or short_id(ident))
+
+
+def ble_vault_name(ident: str, info: dict | None = None) -> str:
+    """Where a device's Bluetooth key is filed in the vault: by its short id, since device names can hold any character."""
+    return f"BLE_KEY:{ble_id(ident, info)}"
+
+
+def tidy_device(name) -> str:
+    """A device's name on one line, without control characters, at most 40 long ("" when nothing is left)."""
+    return " ".join("".join(c if c.isprintable() else " " for c in str(name)).split())[:40].strip()
 
 
 class DeviceStore:
@@ -106,15 +117,20 @@ class DeviceStore:
     def add(self, name: str, by: str = "", principal: Principal | None = None, shared: bool = False) -> tuple[str, str]:
         """(device id, token). The token is shown once and never stored. `principal` is the person it belongs to; a `shared`
         device (a tablet for everyone) belongs to nobody, and acts as whoever has switched in with their PIN (pins.py)."""
-        name = " ".join(str(name).split())[:40] or "device"
+        name = tidy_device(name) or "device"
         with self._lock:
             if len(self.devices) >= MAX_DEVICES:
                 raise ValueError(f"{MAX_DEVICES} devices are paired already; remove one first (/devices remove NAME)")
             base, n, ident = name, 2, name
-            while ident in self.devices:
+            while any(k.lower() == ident.lower() for k in self.devices):
                 ident, n = f"{base} ({n})", n + 1
             token = secrets.token_urlsafe(32)
+            taken = {ble_id(k, v) for k, v in self.devices.items()}
             self.devices[ident] = {"token_hash": self._hash(token), "created": self._clock(), "last_seen": None, "by": by}
+            if ble_id(ident) in taken:              # a renamed device was paired under this name: never share its Bluetooth key
+                while (own := secrets.token_hex(4)) in taken:
+                    pass
+                self.devices[ident]["ble_id"] = own
             if shared:
                 self.devices[ident]["shared"] = True
             elif principal is not None:
@@ -152,7 +168,7 @@ class DeviceStore:
                 return None
             v = vault.active()
             if v is not None:
-                name = ble_vault_name(ident)
+                name = ble_vault_name(ident, info)
                 key = v.get(name) or info.pop("ble_key", None)
                 if not key:
                     key = secrets.token_hex(32)
@@ -168,19 +184,71 @@ class DeviceStore:
     def _ble_key_of(self, ident: str, info: dict) -> str | None:
         import vault
         v = vault.active()
-        return (v.get(ble_vault_name(ident)) if v is not None else None) or info.get("ble_key")
+        return (v.get(ble_vault_name(ident, info)) if v is not None else None) or info.get("ble_key")
 
     def ble_lookup(self, short: str) -> tuple[str, str] | None:
         """(device, key) for the short id used in Bluetooth messages, or None. Only devices that were given a key can be found."""
-        from blecodec import short_id
         with self._lock:
             for ident, info in self.devices.items():
                 if info.get("shared"):                             # a Bluetooth message can't say who has switched in on a shared tablet
                     continue
                 key = self._ble_key_of(ident, info)
-                if key and hmac.compare_digest(short_id(ident), str(short)):
+                if key and hmac.compare_digest(ble_id(ident, info).encode(), str(short).encode()):
                     return ident, key
         return None
+
+    def ble_id_of(self, ident: str) -> str:
+        with self._lock:
+            return ble_id(ident, self.devices.get(ident))
+
+    def holds(self, token: str) -> str | None:
+        """The device this token belongs to now (it may have been renamed), without counting it as a use."""
+        given = self._hash(token or "")
+        with self._lock:
+            return next((k for k, v in self.devices.items() if hmac.compare_digest(given, v.get("token_hash", ""))), None)
+
+    def find(self, name: str) -> str | None:
+        """The device with this name, however its capitals are typed."""
+        with self._lock:
+            return self._find(name)
+
+    def _find(self, name: str) -> str | None:
+        return next((k for k in self.devices if k.lower() == str(name).lower()), None)
+
+    def rename(self, name: str, to: str) -> tuple[str, str]:
+        """(the old name, the new one). Raises ValueError when it can't be done. The device keeps its token, its person and its Bluetooth key."""
+        to = tidy_device(to)
+        with self._lock:
+            hit = self._find(name)
+            if hit is None:
+                raise ValueError(f"no paired device called {name}")
+            if not to:
+                raise ValueError("a device needs a name")
+            other = self._find(to)
+            if other is not None and other != hit:
+                raise ValueError(f"there is already a device called {other}")
+            info = self.devices[hit]
+            info["ble_id"] = ble_id(hit, info)
+            self.devices = {(to if k == hit else k): v for k, v in self.devices.items()}      # one step: a request never sees it missing
+            self._save()
+            return hit, to
+
+    def claim(self, name: str, principal: Principal) -> str:
+        """Say whose a device is, when it belongs to nobody yet. The device's name. Raises ValueError when it can't be done: a device that is
+        already somebody's has to be removed and paired again, so nobody's phone quietly turns into someone else's."""
+        with self._lock:
+            hit = self._find(name)
+            if hit is None:
+                raise ValueError(f"no paired device called {name}")
+            info = self.devices[hit]
+            if info.get("shared"):
+                raise ValueError(f"{hit} is a shared tablet: make it a personal device first (/devices share {hit} off)")
+            now = Principal.from_dict(info.get("principal"))
+            if now is not None:
+                raise ValueError(f"{hit} is already for {now.display}: to give it to someone else, remove it and pair it again")
+            info["principal"] = principal.as_dict()
+            self._save()
+            return hit
 
     def is_shared(self, ident: str) -> bool:
         with self._lock:
@@ -189,7 +257,7 @@ class DeviceStore:
     def set_shared(self, name: str, on: bool) -> str | None:
         """Make a paired device a shared tablet (or a personal one again). The device's name, or None if there is no such device."""
         with self._lock:
-            hit = next((k for k in self.devices if k.lower() == name.lower()), None)
+            hit = self._find(name)
             if hit is None:
                 return None
             if on:
@@ -198,7 +266,7 @@ class DeviceStore:
                 import vault
                 v = vault.active()
                 if v is not None:
-                    v.delete(ble_vault_name(hit))
+                    v.delete(ble_vault_name(hit, self.devices[hit]))
             else:
                 self.devices[hit].pop("shared", None)
             self._save()
@@ -211,15 +279,15 @@ class DeviceStore:
 
     def remove(self, name: str) -> bool:
         with self._lock:
-            hit = next((k for k in self.devices if k.lower() == name.lower()), None)
+            hit = self._find(name)
             if hit is None:
                 return False
-            del self.devices[hit]
+            info = self.devices.pop(hit)
             self._save()
         import vault
         v = vault.active()
         if v is not None:
-            v.delete(ble_vault_name(hit))                          # its Bluetooth key goes with it
+            v.delete(ble_vault_name(hit, info))                    # its Bluetooth key goes with it
         return True
 
     def listing(self) -> list[dict]:
@@ -356,8 +424,9 @@ def _bearer(h) -> str:
     return value[7:].strip() if value[:7].lower() == "bearer " else ""
 
 
-def authenticate(h, server) -> str | None:
-    """Who is calling: a paired device, or a person with one of the older dashboard tokens. None after a 401."""
+def authenticate(h, server) -> tuple[str, bool] | None:
+    """Who is calling, and whether it is a paired device (else it is a person with one of the older dashboard tokens). None after a 401.
+    Which of the two is settled here, by the token: a device removed or renamed a moment later must never pass for a person of that name."""
     ip = h.client_address[0]
     if server.lockout.blocked(ip):
         h.close_connection = True
@@ -365,6 +434,7 @@ def authenticate(h, server) -> str | None:
         return None
     token = _bearer(h)
     who = server.devices.check(token) if token else None
+    is_device = who is not None
     if who is None and token:
         who = server.policy.check(token, strong=True)
     if who is None:
@@ -372,7 +442,7 @@ def authenticate(h, server) -> str | None:
         h._json({"error": "unauthorized"}, 401)
         return None
     server.note_user(who)
-    return who
+    return who, is_device
 
 
 SESSION_HEADER = "X-Bob-Session"
@@ -472,9 +542,15 @@ def _admin(h, server, c, path: str, method: str, label: str | None, is_device: b
         rows = c.history.search(words, kind if kind in history.KINDS else None, since, limit) if getattr(c, "history", None) else []
         return h._json({"rows": rows, "kinds": history.KINDS})
     if path == "/admin/devices" and method == "GET":
-        return h._json({"devices": server.devices.listing(), "pins": server.pins.people(), "lock_after": int(server.sessions.idle)})
+        return h._json({"devices": server.devices.listing(), "pins": server.pins.people(), "lock_after": int(server.sessions.idle),
+                        "people": getattr(c, "known_people", list)()})
     if path == "/admin/devices" and method == "POST":
         op, device = str(body.get("op", "")), str(body.get("name", ""))
+        if op in ("rename", "claim"):                                      # (not put together as a command: names can hold " to " and " for ")
+            output = c.rename_device(device, str(body.get("to", ""))) if op == "rename" else c.claim_device(device, str(body.get("person", "")))
+            log.info("ADMIN %s: %s", label, output)
+            history.record("device", output, label)
+            return h._json({"ok": True, "output": output})
         if op == "remove":
             command = f"/devices remove {device}"
         elif op == "share":
@@ -608,10 +684,14 @@ def handle_v1(h, server, method: str, url, query) -> None:
         return h._json(reply)
     if c is None:
         return h._json({"error": "Bob is still starting"}, 503)
-    who = authenticate(h, server)
-    if who is None:
+    caller = authenticate(h, server)
+    if caller is None:
         return
-    is_device = who in server.devices.devices
+    who, is_device = caller
+    if is_device and who not in server.devices.devices:                      # renamed (or removed) in this very instant: look again
+        who = server.devices.check(_bearer(h))
+        if who is None:
+            return h._json({"error": "unauthorized"}, 401)
     shared = is_device and server.devices.is_shared(who)
     if shared:
         # A tablet for everyone acts as whoever has switched in on it (pins.py); until someone does, it is locked.
@@ -630,7 +710,8 @@ def handle_v1(h, server, method: str, url, query) -> None:
         prof = None
         if profiles is not None and label is not None:
             prof = profiles.for_request(f"app:{label}" if is_device else str(who), "dashboard")
-        reply = {"person": label, "owner": bool(prof.owner) if prof is not None else not shared,
+        reply = {"device": who if is_device else None,                      # (its name on Bob, which the owner can change)
+                 "person": label, "owner": bool(prof.owner) if prof is not None else not shared,
                  "profile": prof.as_dict() if prof is not None else None,
                  "nickname": server.nicknames.get(label) if label else None,
                  "robot": c.cfg.robot_name() if c and hasattr(c.cfg, "robot_name") else "Bob"}  # the app keeps its saved name in step
@@ -671,9 +752,9 @@ def handle_v1(h, server, method: str, url, query) -> None:
             return h._json({"error": "only a paired device can use Bluetooth"}, 403)
         if shared:                                                          # Bluetooth messages can't say who has switched in
             return h._json({"error": "a shared tablet can't use Bluetooth control"}, 403)
-        from blecodec import RX, SERVICE, TX, short_id
+        from blecodec import RX, SERVICE, TX
         ble = getattr(c.cfg, "ble", None)
-        return h._json({"key": server.devices.ble_key(who), "device": short_id(who), "service": SERVICE, "rx": RX, "tx": TX,
+        return h._json({"key": server.devices.ble_key(who), "device": server.devices.ble_id_of(who), "service": SERVICE, "rx": RX, "tx": TX,
                         "enabled": bool(ble and ble.enabled), "name": c.cfg.robot_name() if hasattr(c.cfg, "robot_name") else "Bob"})
     if path == "/snapshot" and method == "GET":
         frame = server.hub.get()
@@ -681,10 +762,12 @@ def handle_v1(h, server, method: str, url, query) -> None:
             return h._send(503, b"camera off or unavailable", "text/plain")
         return h._send(200, frame, "image/jpeg")
     if path == "/stream" and method == "GET":
-        session = h.headers.get(SESSION_HEADER, "").strip()
+        session, token = h.headers.get(SESSION_HEADER, "").strip(), _bearer(h)
         if shared:
-            return h._stream(still_ok=lambda: who in server.devices.devices and server.sessions.check(who, session) is not None)
-        return h._stream(still_ok=lambda: who in server.devices.devices or server.policy.check(_bearer(h), strong=True) is not None)
+            return h._stream(still_ok=lambda: server.devices.holds(token) == who and server.sessions.check(who, session) is not None)
+        if is_device:
+            return h._stream(still_ok=lambda: (now := server.devices.holds(token)) is not None and not server.devices.is_shared(now))
+        return h._stream(still_ok=lambda: server.policy.check(token, strong=True) is not None)
     if path == "/unpair" and method == "POST":
         removed = server.devices.remove(who) if who in server.devices.devices else False
         return h._json({"removed": removed})

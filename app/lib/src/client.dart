@@ -34,10 +34,10 @@ abstract class ManageApi {
   Future<List<Map<String, dynamic>>> adminSettings();
   Future<String> setAdminSetting(String key, String value);
 
-  /// {devices: [{name, shared, person, kind, by, minutes_ago}], pins: [names], lock_after}
+  /// {devices: [{name, shared, person, kind, by, minutes_ago}], pins: [names], people: [names], lock_after}
   Future<Map<String, dynamic>> adminDevices();
 
-  /// {op: remove|share|clear_pin, name, on}: returns Bob's answer.
+  /// {op: remove|share|clear_pin|rename|claim, name, on, to, person}: returns Bob's answer.
   Future<String> adminDeviceOp(Map<String, dynamic> body);
 
   /// A pairing code for [person] (or yours), or for a shared tablet. Returns Bob's text, which contains the code.

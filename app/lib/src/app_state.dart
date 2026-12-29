@@ -304,6 +304,15 @@ class AppState extends ChangeNotifier {
           // Bob was renamed after this device paired ([robot] name): show the name he goes by now
           unawaited(_saveProfile(now.copyWith(name: robot.trim())));
         }
+        final called = m['device'];
+        final saved = profile;
+        if (saved != null &&
+            called is String &&
+            called.isNotEmpty &&
+            called != saved.device) {
+          // the owner gave this device another name (Manage Bob, Devices)
+          unawaited(_saveProfile(saved.copyWith(device: called)));
+        }
         if (m['shared'] == true && m['locked'] == true) {
           // Bob has ended the session (idle, or the PIN was cleared): back to the picker.
           c.session = null;

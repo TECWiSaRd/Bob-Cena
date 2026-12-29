@@ -89,12 +89,12 @@ class BleCore:
         if found is None:
             self._fail(now)
             return ["ERR unknown device"]
-        ident, key = found
+        key = found[1]
         self._sessions = {d: s for d, s in self._sessions.items() if s["expires"] > now}
         if len(self._sessions) >= MAX_SESSIONS and parts[1] not in self._sessions:
             return ["ERR busy"]
         nonce = self._nonce()
-        self._sessions[parts[1]] = {"nonce": nonce, "ctr": 0, "expires": now + SESSION_S, "ident": ident, "key": key}
+        self._sessions[parts[1]] = {"nonce": nonce, "ctr": 0, "expires": now + SESSION_S, "key": key}
         return [f"N {nonce}"]
 
     def _signed(self, cmd: str, line: str, parts: list[str], now: float) -> list[str]:
@@ -115,8 +115,8 @@ class BleCore:
                 raise ValueError
         except (IndexError, ValueError):
             return ["ERR what"]
-        session = self._sessions.get(dev)
-        if session is None or session["expires"] < now or self.devices.ble_lookup(dev) is None:
+        session, device = self._sessions.get(dev), self.devices.ble_lookup(dev)
+        if session is None or session["expires"] < now or device is None or device[1] != session["key"]:
             self._sessions.pop(dev, None)                              # (a device that was unpaired loses its session at once)
             return ["ERR session"]                                     # the app should say hello again
         expected = blecodec.mac(session["key"], dev, session["nonce"], ctr, body)
@@ -127,7 +127,7 @@ class BleCore:
             return []                                                  # old or repeated: ignored, not an error
         session["ctr"], session["expires"] = ctr, now + SESSION_S
         self.last_message, self.messages = now, self.messages + 1
-        return self._do(cmd, body, session["ident"])
+        return self._do(cmd, body, device[0])                          # (its name now: it may have been renamed since it said hello)
 
     def _do(self, cmd: str, body: str, ident: str) -> list[str]:
         c = self.ctrl

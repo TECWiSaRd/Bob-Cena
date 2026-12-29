@@ -325,6 +325,11 @@ class StreamServer:
                 return f"device {who}"
         return who
 
+    def device_renamed(self, old: str) -> None:
+        """A device's name is what its tablet session and "who is here" are kept under: start those afresh."""
+        self.sessions.close(old)
+        self._seen_users.pop(old, None)
+
     def note_user(self, name: str) -> None:
         """Log the first request from each person every 10 minutes, so the log shows who is using the dashboard."""
         now = time.monotonic()

@@ -43,8 +43,19 @@ The red **EMERGENCY STOP** button is on every screen, home included. (It isn't i
 4. Enter the code and a name for this device ("Adam's Mac"), and tap **Pair**.
 
 That's it: from then on the app opens straight to Bob. The welcome on the home page uses the name Bob gives back, which is the person
-the invite was made for. `/devices` in Bob's console lists every paired device and `/devices remove NAME`
-removes one (it must pair again).
+the invite was made for.
+
+**Looking after devices** (the owner): in the app, **Manage Bob, Devices**, and the three dots next to a device; or in Bob's console:
+
+| Command | What it does |
+|---|---|
+| `/devices` | every paired device, whose it is and when it was last used |
+| `/devices rename NAME to NEW NAME` | another name. It stays paired, and Bluetooth goes on working |
+| `/devices claim NAME for PERSON` | say whose a device is that is "nobody yet" |
+| `/devices remove NAME` | take it out; it must pair again |
+
+On the Drive page the picture **pauses while you can't see the app** (another app in front, the phone locked, the window hidden) and comes back when you return. That
+saves Bob's Wi-Fi and processor, and your battery and data.
 
 ## Who is who
 
@@ -61,7 +72,8 @@ Rules, all enforced by Bob and not by Claude:
 - **Who may invite whom:** the owner can invite anyone, including app-only names (`/pair Grandma Jo`). Everyone else can only invite
   themselves (`/pair`).
 - **The invite's name wins** over whatever is typed in the app. `/devices` shows who each device belongs to. Devices paired before
-  this existed show "nobody yet" and still work; they can be claimed later.
+  this existed, and shared tablets made personal again, show "nobody yet" and still work. The owner can say whose they are (`/devices claim`, above): from
+  then on the device may do what that person may do. A device that is already somebody's can't be claimed: remove it and pair it again.
 
 ## How the connection stays secure
 

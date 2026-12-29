@@ -205,16 +205,14 @@ class SecurityReview(unittest.TestCase):
         import appapi
         import identity
         import stream
-        store = appapi.DeviceStore(None)
-        for name in ("adam", "Adam", "owner", "console", "gamepad"):
-            store.add(name, "old")
         srv = stream.StreamServer.__new__(stream.StreamServer)
-        srv.devices = store
         srv.controller = SimpleNamespace(identity=identity.Identity("adam", lambda: []))
         for name in ("adam", "Adam", "owner", "console", "gamepad"):
+            srv.devices = appapi.DeviceStore(None)
+            self.assertEqual(srv.devices.add(name, "old")[0], name)
             self.assertEqual(srv.person_label(name), f"device {name}")
             self.assertNotEqual(Profiles(None, "adam").person_for(f"app:device {name}", "dashboard"), profiles.OWNER)
-        store.add("Adam's Mac", "old")
+        srv.devices.add("Adam's Mac", "old")
         self.assertEqual(srv.person_label("Adam's Mac"), "Adam's Mac")                  # ordinary names are left alone
 
 

@@ -780,6 +780,95 @@ class _SettingsTabState extends State<SettingsTab> {
 // ======================================================================================================================
 // Devices
 // ======================================================================================================================
+/// Asks for one name, with [choices] to tap instead of typing. Pops the name, or null when cancelled.
+class NameDialog extends StatefulWidget {
+  const NameDialog({
+    super.key,
+    required this.title,
+    required this.label,
+    required this.help,
+    required this.yes,
+    this.start = '',
+    this.choices = const [],
+  });
+  final String title, label, help, yes, start;
+  final List<String> choices;
+
+  @override
+  State<NameDialog> createState() => _NameDialogState();
+}
+
+class _NameDialogState extends State<NameDialog> {
+  late final _text = TextEditingController(text: widget.start)
+    ..selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: widget.start.length,
+    );
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  void _done() {
+    final name = _text.text.trim();
+    if (name.isNotEmpty) Navigator.pop(context, name);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.title),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              key: const Key('name-field'),
+              controller: _text,
+              autofocus: true,
+              maxLength: 40,
+              textCapitalization: TextCapitalization.words,
+              decoration: InputDecoration(
+                labelText: widget.label,
+                helperText: widget.help,
+                helperMaxLines: 4,
+              ),
+              onChanged: (_) => setState(() {}),
+              onSubmitted: (_) => _done(),
+            ),
+            if (widget.choices.isNotEmpty)
+              Wrap(
+                spacing: 8,
+                children: [
+                  for (final c in widget.choices)
+                    ActionChip(
+                      key: Key('name-$c'),
+                      label: Text(c),
+                      onPressed: () => setState(() => _text.text = c),
+                    ),
+                ],
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const Key('name-ok'),
+          onPressed: _text.text.trim().isEmpty ? null : _done,
+          child: Text(widget.yes),
+        ),
+      ],
+    );
+  }
+}
+
 class DevicesTab extends StatefulWidget {
   const DevicesTab({super.key, required this.api});
   final ManageApi api;
@@ -873,6 +962,38 @@ class _DevicesTabState extends State<DevicesTab> {
     );
   }
 
+  Future<void> _rename(String device) async {
+    final to = await showDialog<String>(
+      context: context,
+      builder: (_) => NameDialog(
+        title: 'Rename $device',
+        label: 'New name',
+        help: 'For example "Kai\'s phone". It stays paired.',
+        start: device,
+        yes: 'Rename',
+      ),
+    );
+    if (to == null || to == device || !mounted) return;
+    await _op({'op': 'rename', 'name': device, 'to': to});
+  }
+
+  /// A device paired before Bob kept track of people, or a shared tablet made personal again.
+  Future<void> _claim(String device, List<String> people) async {
+    final person = await showDialog<String>(
+      context: context,
+      builder: (_) => NameDialog(
+        title: 'Whose is $device?',
+        label: 'Their name',
+        help:
+            'It will be able to do whatever that person may do. This can only be undone by removing it.',
+        choices: people,
+        yes: 'Save',
+      ),
+    );
+    if (person == null || !mounted) return;
+    await _op({'op': 'claim', 'name': device, 'person': person});
+  }
+
   Future<void> _pairPerson() async {
     final controller = TextEditingController();
     final name = await showDialog<String>(
@@ -917,6 +1038,11 @@ class _DevicesTabState extends State<DevicesTab> {
       for (final d in (data['devices'] as List)) Map<String, dynamic>.from(d),
     ];
     final pins = [for (final p in (data['pins'] as List)) '$p'];
+    final people = [
+      for (final p in (data['people'] as List? ?? const [])) '$p',
+    ];
+    bool nobodys(Map<String, dynamic> d) =>
+        d['shared'] != true && d['person'] == null;
     String line(Map<String, dynamic> d) {
       final seen = d['minutes_ago'] == null
           ? 'never used'
@@ -947,7 +1073,11 @@ class _DevicesTabState extends State<DevicesTab> {
             trailing: PopupMenuButton<String>(
               key: Key('device-menu-${d['name']}'),
               onSelected: (v) async {
-                if (v == 'share') {
+                if (v == 'rename') {
+                  await _rename('${d['name']}');
+                } else if (v == 'claim') {
+                  await _claim('${d['name']}', people);
+                } else if (v == 'share') {
                   await _op({
                     'op': 'share',
                     'name': d['name'],
@@ -964,6 +1094,12 @@ class _DevicesTabState extends State<DevicesTab> {
                 }
               },
               itemBuilder: (_) => [
+                if (nobodys(d))
+                  const PopupMenuItem(
+                    value: 'claim',
+                    child: Text('Say whose it is'),
+                  ),
+                const PopupMenuItem(value: 'rename', child: Text('Rename')),
                 PopupMenuItem(
                   value: 'share',
                   child: Text(

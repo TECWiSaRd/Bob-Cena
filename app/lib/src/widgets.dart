@@ -7,7 +7,8 @@ import 'package:flutter/material.dart';
 import 'client.dart';
 import 'theme.dart';
 
-/// Bob's live camera. Reconnects by itself if the stream drops.
+/// Bob's live camera. Reconnects by itself if the stream drops, and stops while the app can't be seen (another app in front, the phone
+/// locked, the window hidden), which saves Bob's Wi-Fi and processor and the phone's battery and data.
 class MjpegView extends StatefulWidget {
   const MjpegView({super.key, required this.client});
   final BobClient client;
@@ -16,19 +17,48 @@ class MjpegView extends StatefulWidget {
   State<MjpegView> createState() => _MjpegViewState();
 }
 
-class _MjpegViewState extends State<MjpegView> {
+class _MjpegViewState extends State<MjpegView> with WidgetsBindingObserver {
   StreamSubscription<Uint8List>? _sub;
+  Timer? _again;
+  bool _hidden = false;
   Uint8List? _frame;
   String? _error;
-  bool _disposed = false;
 
   @override
   void initState() {
     super.initState();
-    _connect();
+    WidgetsBinding.instance.addObserver(this);
+    _hidden = _unseen(WidgetsBinding.instance.lifecycleState);
+    if (!_hidden) _connect();
+  }
+
+  /// "Inactive" still counts as seen: a Mac window behind another one, or a phone with its notifications pulled down.
+  static bool _unseen(AppLifecycleState? s) =>
+      s == AppLifecycleState.hidden ||
+      s == AppLifecycleState.paused ||
+      s == AppLifecycleState.detached;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final hidden = _unseen(state);
+    if (hidden == _hidden) return;
+    _hidden = hidden;
+    if (hidden) {
+      _again?.cancel();
+      _sub?.cancel();
+      _sub = null;
+      // Forget the last picture: coming back to an old one, it could look like what Bob sees now.
+      setState(() {
+        _frame = null;
+        _error = null;
+      });
+    } else {
+      _connect();
+    }
   }
 
   void _connect() {
+    _again?.cancel();
     _sub?.cancel();
     _sub = widget.client.video().listen(
       (f) {
@@ -51,20 +81,22 @@ class _MjpegViewState extends State<MjpegView> {
   }
 
   void _retry() {
-    Future<void>.delayed(const Duration(seconds: 3), () {
-      if (!_disposed && mounted) _connect();
+    _again?.cancel();
+    _again = Timer(const Duration(seconds: 3), () {
+      if (mounted && !_hidden) _connect();
     });
   }
 
   @override
   void didUpdateWidget(MjpegView old) {
     super.didUpdateWidget(old);
-    if (old.client != widget.client) _connect();
+    if (old.client != widget.client && !_hidden) _connect();
   }
 
   @override
   void dispose() {
-    _disposed = true;
+    WidgetsBinding.instance.removeObserver(this);
+    _again?.cancel();
     _sub?.cancel();
     super.dispose();
   }

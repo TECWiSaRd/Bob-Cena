@@ -105,6 +105,7 @@ dart format lib test && dart fix --apply                              # keep ana
 ```
 
 Android cannot be built on this Mac (no command-line tools); GitHub Actions is meant to build it.
+Android icon: `python3 app/tool/make_android_icon.py` (needs Pillow; adaptive, with a one-colour version, from `temp/bob-app_logo.png`).
 Mac icon: `python3 app/tool/make_mac_icon.py` (needs Pillow); the Liquid Glass `.icon` lives at `app/macos/Runner/AppIcon.icon`.
 
 Deploy to the Pi: `./deploy.sh` (never the old long rsync; it would send the 1 GB `app/` folder and `.git`), then `sudo systemctl restart bob`.
@@ -140,6 +141,10 @@ After pulling: `./install.sh --service && sudo systemctl daemon-reload` if `bob.
   (`remote.PRIVATE_OUTPUT`; on Bob's own console through `LogBuffer.show`, which writes to `screen` and not `lines`), never to the log (every
   paired app shows the log). A new name for a command must go in `profiles.ALIASES` and the app's copy, or a profile can be dodged (a test reads
   the names from `bob.py`). The owner's profile never inherits `[everyone]`. Drive numbers are checked for NaN/infinity BEFORE clamping.
+- **Device names:** a paired device can be renamed (`DeviceStore.rename`), so never file anything lasting under its name. Its Bluetooth short id and
+  key stay those of the name it was paired under (`ble_id`), and a new device that takes a freed name gets an id of its own. A device that is
+  nobody's is judged by its own name, so it can't be renamed to a person's: that is `/devices claim NAME for PERSON` (only for devices that are nobody's).
+  Whether a caller is a device is settled in `authenticate` by the token, never by looking its name up again. Both are owner only; no Claude tool.
 - **Shared tablets:** the acting person on a shared device is the session's person (`app:NAME`), never the device; with no session it may only
   stop Bob. Pages opened on top of the home screen close when it locks (`HomeScreen`), touches anywhere count as use (`main.dart`), and every full
   page shows `EstopButton`. Anything new in `handle_v1` must go below the locked-tablet check, and Bluetooth stays refused for shared devices.
@@ -194,7 +199,7 @@ GitHub wiki, and the review fixes. Checklist for the owner's testing: `temp/26.1
   ValueError into a plain answer ("/speed fast" used to crash the caller), and `Drive.start` refuses NaN/infinity (they came out of every clamp as full speed).
 - **Phase A, week 1 (done, tested with fakes):** `identity.py`; `/pair [NAME]` makes an invite bound to a person (owner can invite anyone, others only
   themselves); devices store their person; a typed real login without an invite is refused (403, code not used up); app-only names register.
-  The app sends the typed name and shows the name Bob returns. **Next:** device management (`/devices rename|claim|revoke`, last use), household
+  The app sends the typed name and shows the name Bob returns. Device management (`/devices rename|claim|remove`, last use) is built too. **Next:** household
   owners from `.env`, role by person.
 - Android release signing key is done (secrets `BOB_KEY*`, key in `~/.bob-signing/`).
 

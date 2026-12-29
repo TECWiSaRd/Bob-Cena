@@ -112,6 +112,21 @@ void main() {
     expect(frames.first.first, 0xff);
     expect(frames.first.last, 0xd9);
 
+    // The app stops watching when it goes to the background: Bob must notice, and stop sending.
+    final got = Completer<void>();
+    final watching = c.video().listen((_) {
+      if (!got.isCompleted) got.complete();
+    });
+    await got.future.timeout(const Duration(seconds: 15));
+    expect((await a.ask('viewers'))['viewers'], greaterThan(0));
+    unawaited(watching.cancel());
+    var viewers = -1;
+    for (var i = 0; i < 40 && viewers != 0; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      viewers = (await a.ask('viewers'))['viewers'] as int;
+    }
+    expect(viewers, 0);
+
     await c.unpair();
     await expectLater(
       c.status(),

@@ -148,6 +148,44 @@ void main() {
     expect(handled.last, ["/devices share Sam's phone on", null]);
   });
 
+  test('renaming a device, and saying whose an old one is', () async {
+    await py.ask('whose-nobodys');
+    final before = await owner.adminDevices();
+    expect(before['people'], containsAll(['adam', 'sam']));
+    expect(
+      await owner.adminDeviceOp({
+        'op': 'claim',
+        'name': 'Old phone',
+        'person': 'Kai',
+      }),
+      'Old phone is now for Kai (app only)',
+    );
+    expect(
+      await owner.adminDeviceOp({
+        'op': 'rename',
+        'name': 'Old phone',
+        'to': "Kai's phone",
+      }),
+      "Old phone is now called Kai's phone",
+    );
+    final after = (await owner.adminDevices())['devices'] as List;
+    final it = after.cast<Map>().singleWhere((d) => d['name'] == "Kai's phone");
+    expect(it['person'], 'Kai');
+    // this very device: it goes on working, and learns its new name from Bob
+    await owner.adminDeviceOp({
+      'op': 'rename',
+      'name': "Adam's Mac",
+      'to': 'Studio Mac',
+    });
+    final me = await owner.me();
+    expect((me['device'], me['owner']), ('Studio Mac', true));
+    await owner.adminDeviceOp({
+      'op': 'rename',
+      'name': 'Studio Mac',
+      'to': "Adam's Mac",
+    });
+  });
+
   test('routines and history through the real server', () async {
     final doc = await owner.adminRoutines();
     expect(doc['routines'], isEmpty);
