@@ -95,7 +95,8 @@ microphone you had switched off stays off. He tries at most three times an hour,
 
 If it keeps happening, look at the plugs, use short USB cables kept away from the motor wires, and try a stronger power supply. The cause isn't known yet.
 
-> **Status: tested with stand-ins only.** The same reset done by hand brought a real Bob's USB back twice (December 2026); Bob doing it by himself hasn't been seen on a real Pi yet.
+> **Status: works on a real Bob when USB is made to vanish on purpose** (28 December 2026): everything was back 68 seconds later, Bob never stopped running and the emergency stop stayed on. The
+> microphone was off during that test, and he hasn't met the real fault by himself yet.
 | Dashboard "is off" | `BOB_STREAM_TOKEN` missing or under 8 characters |
 | A friend's token says `unauthorized` | `/access` shows the Wi-Fi network Bob is on and which names work there. The network name in `.env` must match exactly (`WIFI[Kai's House]=KAI`). Restart Bob after editing `.env` |
 | `too many wrong tries: wait a minute` | that device guessed wrong 8 times in a minute: wait a minute |
