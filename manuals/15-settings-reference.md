@@ -253,6 +253,10 @@ See [Powering off](21-powering-off.md).
 | `who` | `["owner", "operator", "dashboard"]` | which kinds of user may: `owner` (the console), `operator` (shared console), `dashboard` (anyone with a token), `viewer` (watch-only shared console) |
 | `confirm_seconds` | 30.0 | how long you have to type `/shutdown confirm` |
 
+## `[battery]`: a battery Bob can read
+
+Every setting is in [A battery Bob can read](38-battery.md). It is off (`enabled = false`) until a Waveshare UPS HAT (E) is under the Pi.
+
 ## `[remote]`: shared console
 
 See [Shared console](20-shared-console.md).

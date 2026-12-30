@@ -1,10 +1,15 @@
-"""A mount that holds a big round furniture slider under Bob, in place of the printed skid's rough dome. Prints chassis side down, no supports.
+"""A mount that holds a big round furniture slider under Bob, in place of the printed skid's rough dome. Prints chassis side down, with
+supports "on build plate only": they hold up the ring where the sides are cut away.
 
     python3 prints/slider_mount.py --gap 5 --deep 6 --base 3 --foam 8
     python3 prints/slider_mount.py --gap 5 --deep 6 --base 3 --foam 8 --ring       only the ring, to try in the groove first (as high as the foam)
 
 The slider is a plastic dish with a foam pad in it, and a groove all round between the two. The mount's ring stands in that groove, so Bob's
-weight goes straight into the plastic and the foam is left alone. Measure, in mm:
+weight goes straight into the plastic and the foam is left alone.
+
+The chassis is the small plate of Hiwonder's Mecanum Wheel Smart Chassis. It has a flap folded down at each corner to hold a motor, and Bob's
+front two are empty: the mount goes between them, so its sides are flat. The back motors reach to about the middle of the plate, so the leg
+towards them is narrow. THE NARROW LEG POINTS TO THE BACK. Measure, in mm:
 
     --gap    how wide the groove is, from the foam to the plastic edge
     --deep   how deep the groove is, from the top of the plastic edge down to the bottom of the groove
@@ -25,7 +30,10 @@ SLOT_FROM, SLOT_TO, SCREW = 24.5, 39.0, 3.5      # the same screws and holes as 
 SCREW_DEEP = 20.0
 LOOSE = 0.6                          # the ring is this much thinner than the groove
 SQUEEZE = 0.0                        # and its inside this much smaller than the foam (it has to push on by hand)
-WALL = 2.6                           # how thick the bell between the ring and the screws is, square to its slope
+WALL = 4.0                           # how thick the bell between the ring and the screws is, square to its slope
+BETWEEN = 66.0                       # as wide as it may be between the front flaps (about 71 mm apart, measured in the maker's photo)
+BACK_LEG, BACK_FROM = 28.0, 30.0     # the leg between the back motors (about 34 mm apart): this wide, from this far behind the screws
+CUT_DEEP = 39.0                      # the flaps and motors hang down about 34 mm: below this there is only the ring
 TOP = (52.0, 30.0)                   # what touches the chassis
 
 
@@ -42,6 +50,16 @@ def ring_sizes(gap):
     return inside, FOAM_D + 2 * (gap - LOOSE)
 
 
+def in_the_way():
+    """The room the flaps and the back motors need. Bob's back is +y."""
+    far, deep = 100.0, CUT_DEEP + 1
+    room = Manifold()
+    for side in (-1, 1):
+        room += Manifold.cube((far, 2 * far, deep), True).translate((side * (BETWEEN + far) / 2, 0, CUT_DEEP - deep / 2))
+        room += Manifold.cube((far, far, deep), True).translate((side * (BACK_LEG + far) / 2, BACK_FROM + far / 2, CUT_DEEP - deep / 2))
+    return room
+
+
 def mount(gap, deep, base, foam):
     """z = 0 is the chassis side (on the printer's bed); the ring's edge is at the top."""
     high = HEIGHT - base
@@ -54,6 +72,8 @@ def mount(gap, deep, base, foam):
     lean = high - straight                            # what is left for the bell
     if lean < SCREW_DEEP + 8:
         raise SystemExit("there isn't enough height left for the screws")
+    if high - CUT_DEEP < deep:
+        raise SystemExit("the ring would be lower than the groove beside the flaps")
     top = circle(TOP[1]).scale((TOP[0] / TOP[1], 1.0))
     ring = circle(outside)
     body = Manifold.batch_hull([slab(top, 0, 3.0), slab(ring, lean), slab(ring, high - 0.01)])
@@ -66,7 +86,7 @@ def mount(gap, deep, base, foam):
         for side in (-1, 1):
             hole = CrossSection.batch_hull([circle(width, 48).translate((side * x / 2, 0)) for x in (SLOT_FROM, SLOT_TO)])
             body -= hole.extrude(thick).translate((0, 0, z))
-    return body
+    return body - in_the_way()
 
 
 def ring_only(gap, foam):

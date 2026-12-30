@@ -4,7 +4,8 @@ Anyone using Bob, from the console, the shared console, or the phone dashboard, 
 This manual explains how it works, who is allowed, and what to do first on a new Pi.
 
 **One thing to know before you use it:** once the Pi is off, **nobody can switch it back on from a distance**.
-Someone has to unplug the power and plug it in again (or press a power button if you've fitted one). That's why
+Someone has to unplug the power and plug it in again (or press a power button if you've fitted one; with the battery board
+it is a little different, see [manual 38](38-battery.md)). That's why
 it takes two steps, and why Claude can't do it.
 
 ---

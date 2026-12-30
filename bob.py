@@ -53,6 +53,7 @@ from timeline import Timeline
 from index import Index
 from home import Home
 from power import PowerControl
+from battery import BatteryMonitor
 from usbguard import UsbGuard
 from gamepad import Gamepad
 from microbit import MicroBit
@@ -114,6 +115,7 @@ Commands (text without a leading / is said to Bob; /ask TEXT makes him answer no
   /follow [seconds]     follow the nearest face (default 30 s); /follow off stops it
   /find [seconds]       turn slowly on the spot until a face is seen, then say so (/find off stops)
   /check                one report: camera, motors, audio, mic, stream, sensor, temperature, power, Wi-Fi, disk
+  /battery              how full the battery is, and whether it is charging (needs the battery board, manual 38)
   /timeline             record what Bob saw and did (on|off, show [n], clear)
   /search WORDS         search everything Bob has recorded: /search lens covered kind:estop since:2d
   /home                 lights in Bob's room via Home Assistant: status, on, off, ai on|off (may Claude use them?), check
@@ -301,6 +303,10 @@ class Controller:
                             on_event=lambda **kw: self.timeline.record("usb", **kw),
                             alert=lambda text, priority: self.alerts.notify("camera", text, priority))
 
+        self.battery = None                            # the battery board under the Pi (manual 38)
+        if cfg.battery.enabled:
+            self.battery = self.brain.battery = BatteryMonitor(cfg.battery, self._battery_says, self._battery_empty, sim=sim)
+
     def _make_radio(self, rc):
         if not rc.enabled:
             return None
@@ -342,6 +348,8 @@ class Controller:
             self.home.attach_camera(self.camera, self.drive)
             self.usb.start()
 
+        if self.battery is not None:
+            self.battery.start()
         steps = [("the AI", self.brain.start), ("camera watch and room tags", vision)]
         if self.gamepad:
             steps.append(("the controller", self.gamepad.start))
@@ -961,6 +969,34 @@ class Controller:
             return f"couldn't run tmux: {e}"
         return "" if done.returncode == 0 else f"tmux said: {done.stderr.strip() or done.returncode}"
 
+    def _battery_says(self, text: str, priority: str) -> None:
+        self.timeline.record("battery", text=text)
+        self.alerts.notify("battery", text, priority, force=priority == "urgent")
+        if self.cfg.battery.say and not self.sleep.asleep():
+            self.background(self.audio.say, text)
+
+    def _battery_empty(self, text: str) -> str:
+        """The battery is empty (battery.py decided so): stop, and power the Pi off cleanly. Returns "", or why he can't."""
+        self.drive.stop()
+        ok, why = self.power.at_once()
+        if not ok:
+            return why
+        self.controls.auto = False
+        self.alerts.notify("battery", text, "urgent", force=True)
+        self.timeline.record("power", action="shutdown", by="the battery")
+        late = threading.Timer(10.0, self.quit.set)      # a speaker that hangs mustn't keep him running until the power is gone
+        late.daemon = True
+        late.start()
+
+        def goodbye():
+            try:
+                if self.cfg.battery.say and not self.sleep.asleep():
+                    self.audio.say("My battery is empty. Goodbye!")
+            finally:
+                self.quit.set()
+        self.background(goodbye)
+        return ""
+
     def shutdown_command(self, words: list[str], by: str | None, role: str) -> str:
         """/shutdown, then /shutdown confirm: power the Pi off. Two steps, by the same person."""
         if not self.power.allows(role):
@@ -974,7 +1010,9 @@ class Controller:
         if not ok:
             return message
         log.warning("SHUTDOWN: %s is powering the Pi off", who)
-        self.alerts.notify("power", f"{who} is powering the Pi off. Unplug and replug the power to start it again.", force=True)
+        again = "Unplug and replug the power" if self.battery is None else \
+            "Slide the battery board's switch OFF and ON" if self.battery.plugged else "Plug in the charger"
+        self.alerts.notify("power", f"{who} is powering the Pi off. {again} to start it again.", force=True)
         self.timeline.record("power", action="shutdown", by=by or "console")
 
         def goodbye():
@@ -983,7 +1021,7 @@ class Controller:
             finally:
                 self.quit.set()           # main() shuts Bob down cleanly, then runs the power-off
         self.background(goodbye)
-        return "Shutting down: stopping Bob, then powering the Pi off. Unplug and replug the power to start it again."
+        return f"Shutting down: stopping Bob, then powering the Pi off. {again} to start it again."
 
     def search_command(self, query: str) -> str:
         if not self.index.enabled:
@@ -1246,6 +1284,8 @@ class Controller:
         log.info("Shutting down")
         self._staging_halt.set()
         self.usb.stop()
+        if self.battery is not None:
+            self.battery.stop()
         self.follower.stop("shutting down")
         self.stop_color_follow("shutting down")
         self.routines.stop()
@@ -1356,6 +1396,7 @@ class Controller:
             + ("CALIBRATING | " if self.calibrating else "")
             + ("MUSIC | " if self.music and self.music.playing else "")
             + (f"dist {self.ranger.distance_cm:.0f}cm | " if self.ranger.enabled and self.ranger.distance_cm is not None else "")
+            + (f"battery {b['percent'] if b['percent'] is not None else '?'}% | " if self.battery is not None and (b := self.battery.status()) else "")
             + f"audio {'MUTED' if self.audio.muted else 'on'} | cap {self.drive.speed_cap:.2f} | "
             f"tick {c.ticks} | ${c.cost:.3f} | {self.cfg.brain.model}/{self.cfg.brain.effort}"
             + (" | SIM" if self.drive.sim else "")
@@ -1528,6 +1569,10 @@ class Controller:
                     return "Bluetooth control is off ([ble] enabled = true in config.local.toml, and pip install bless; manual 31)"
                 state = "running" if self.ble.running else f"NOT running ({self.ble.error or 'starting'})"
                 return f"Bluetooth control {state}: {self.ble.core.status()}"
+            case "battery":
+                if self.battery is None:
+                    return "no battery board: set [battery] enabled = true in config.local.toml (manual 38)"
+                return f"battery: {self.battery.describe()}"
             case "usage" | "cost":
                 return self.controls.usage.report(c.cost)
             case "think":
@@ -1937,6 +1982,9 @@ def main() -> None:
             print("Restarting to run the updated code", file=sys.stderr)
             sys.exit(75)
         if ctrl.power.requested:                  # a confirmed /shutdown: Bob is stopped cleanly, now power off
+            if ctrl.battery is not None and not args.sim and ctrl.power.capable()[0]:
+                os.sync()
+                ctrl.battery.cut_power()              # half a minute from now, when the Pi has long been off (manual 38)
             ok, message = ctrl.power.execute()
             log.warning("%s", message)
             print(message, file=sys.stderr)

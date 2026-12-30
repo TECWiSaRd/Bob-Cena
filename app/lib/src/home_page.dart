@@ -410,15 +410,17 @@ class _PageOne extends StatelessWidget {
         ? '${(vitals['temp_c'] as num).round()} °C'
         : '—';
     final room = on ? st['room'] : null;
+    final battery = on ? batteryText(st['battery']) : null;
     final piDetail = !on
         ? null
         : room != null
         ? 'in the $room'
-        : [
-            if (vitals['load'] is num)
-              'load ${(vitals['load'] as num).toStringAsFixed(1)}',
-            if (vitals['mem_mb'] != null) '${vitals['mem_mb']} MB free',
-          ].join(' · ');
+        : battery ??
+              [
+                if (vitals['load'] is num)
+                  'load ${(vitals['load'] as num).toStringAsFixed(1)}',
+                if (vitals['mem_mb'] != null) '${vitals['mem_mb']} MB free',
+              ].join(' · ');
     final height = wide ? 160.0 : 112.0;
     final pills = [
       InfoPill(
@@ -441,7 +443,7 @@ class _PageOne extends StatelessWidget {
         key: const Key('pill-pi'),
         label: room != null ? 'WHERE HE IS' : 'THE PI',
         value: room != null ? '$room' : temp,
-        detail: room != null ? temp : piDetail,
+        detail: room != null ? [temp, ?battery].join(' · ') : piDetail,
         height: height,
         onTap: () => _open(context),
       ),

@@ -1010,3 +1010,20 @@ String eventClock(Object? raw, {bool seconds = false}) {
       ? '${m.group(1)}${m.group(2)}'
       : m.group(1)!;
 }
+
+/// Bob's battery in a few words ("battery 63% charging"), or null when he has no battery board. "?" means he can't read it.
+String? batteryText(Object? battery) {
+  if (battery is! Map) return null;
+  final percent = battery['percent'];
+  if (percent is! num || !percent.isFinite) return 'battery ?';
+  final doing = battery['full'] == true
+      ? ' full'
+      : battery['charging'] == true
+      ? ' charging'
+      : '';
+  return 'battery ${percent.round()}%$doing';
+}
+
+/// He is running low, or can't tell how full it is: worth a red mark.
+bool batteryLow(Object? battery) =>
+    battery is Map && (battery['low'] == true || battery['percent'] is! num);

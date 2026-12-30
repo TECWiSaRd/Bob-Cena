@@ -228,6 +228,19 @@ class PowerConfig:
 
 
 @dataclass
+class BatteryConfig:
+    enabled: bool = False        # Bob runs on a Waveshare UPS HAT (E) and reads it (manual 38). Needs I2C switched on
+    bus: int = 1                 # the Pi's I2C bus number
+    address: int = 0x2D          # the board's address
+    warn_percent: float = 20.0   # he says the battery is low at this many percent (5-60)...
+    warn_cell_v: float = 3.4     # ...or when the weakest cell is below this many volts (3.2-3.8)
+    shutdown: bool = True        # switch the Pi off cleanly before the battery is empty
+    empty_cell_v: float = 3.15   # empty = the weakest cell below this (3.0-3.5)...
+    empty_for_s: float = 60.0    # ...for this long, with nothing charging it (20-300)
+    say: bool = True             # say the warnings out loud too (never in sleep mode, or while muted)
+
+
+@dataclass
 class GamepadConfig:
     enabled: bool = False        # drive with an Xbox controller (see manual 22)
     device: str = "auto"         # "auto" finds /dev/input/js*; or a path such as "/dev/input/js1"
@@ -303,7 +316,7 @@ class AlertsConfig:
     enabled: bool = False        # needs HEARTBEAT_URL and/or NOTIFY_URL in .env (manual 23)
     heartbeat_every_s: float = 60.0   # how often Bob pings the dead man's switch
     cooldown_s: float = 300.0    # least time between two notifications of the same kind
-    notify: list = field(default_factory=lambda: ["restart", "estop", "camera", "power", "update", "vitals"])   # which events send a notification; also: start, stopped
+    notify: list = field(default_factory=lambda: ["restart", "estop", "camera", "power", "battery", "update", "vitals"])   # which events send a notification; also: start, stopped
 
 
 @dataclass
@@ -412,6 +425,7 @@ class Config:
     gamepad: GamepadConfig = field(default_factory=GamepadConfig)
     microbit: MicrobitConfig = field(default_factory=MicrobitConfig)
     power: PowerConfig = field(default_factory=PowerConfig)
+    battery: BatteryConfig = field(default_factory=BatteryConfig)
     startup: StartupConfig = field(default_factory=StartupConfig)
     alerts: AlertsConfig = field(default_factory=AlertsConfig)
     update: UpdateConfig = field(default_factory=UpdateConfig)

@@ -177,6 +177,17 @@ enabled = true             # people can power the Pi off with /shutdown, then /s
 who = ["owner", "operator"]   # also "dashboard" (anyone with a dashboard token) and "viewer" (watch-only shared-console users)
 confirm_seconds = 30.0
 
+[battery]
+enabled = false            # true = Bob runs on a Waveshare UPS HAT (E): how full it is, a warning, and a clean power-off when it is empty (manual 38)
+bus = 1
+address = 0x2D
+warn_percent = 20.0        # says the battery is low at this many percent...
+warn_cell_v = 3.4          # ...or when the weakest cell is below this many volts
+shutdown = true            # switch the Pi off cleanly before the battery is empty
+empty_cell_v = 3.15        # empty = the weakest cell below this many volts...
+empty_for_s = 60.0         # ...for this long, with nothing charging it
+say = true                 # say the warnings out loud too (never in sleep mode)
+
 [remote]
 enabled = false           # true = friends with a Pi login can attach to this console with `bob-console` (manual 20)
 socket = "/tmp/bob-console.sock"
@@ -217,7 +228,7 @@ allow_clear = false        # true = holding B for 3 s on the micro:bit may relea
 enabled = false            # tell you when something is wrong; needs HEARTBEAT_URL and/or NOTIFY_URL in .env (manual 23)
 heartbeat_every_s = 60.0
 cooldown_s = 300.0         # least time between two notifications of the same kind
-notify = ["restart", "estop", "camera", "power", "update", "vitals"]   # also: "start", "stopped"
+notify = ["restart", "estop", "camera", "power", "battery", "update", "vitals"]   # also: "start", "stopped"
 
 [update]
 channel = "commit"         # what /update installs: "commit" = the latest commit on main (newest, may be half-finished); "release" = the newest numbered release only (manual 23)
