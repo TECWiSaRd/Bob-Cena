@@ -41,6 +41,8 @@ def pin_uses(cfg) -> list[tuple[int, str]]:
         out += [(s.trigger_pin, "distance sensor TRIG"), (s.echo_pin, "distance sensor ECHO (through the voltage divider)")]
     if s.enabled and s.tof and s.tof_bus == 1:
         out += [(2, "laser distance sensor SDA"), (3, "laser distance sensor SCL")]
+    if cfg.battery.enabled and cfg.battery.bus == 1:
+        out += [(2, "battery board SDA"), (3, "battery board SCL")]
     return out
 
 
@@ -48,7 +50,7 @@ def pin_problems(cfg) -> list[str]:
     uses, out = pin_uses(cfg), []
     for pin in sorted({p for p, _ in uses}):
         names = [n for p, n in uses if p == pin]
-        if len(names) > 1:
+        if len(names) > 1 and not all(n.endswith((" SDA", " SCL")) for n in names):       # (I2C things are meant to share their two wires)
             out.append(f"GPIO{pin} is set for {len(names)} things: {', '.join(names)}")
         if pin not in HEADER:
             out.append(f"GPIO{pin} isn't on the Pi's header ({names[0]})")

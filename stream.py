@@ -49,7 +49,7 @@ RECHECK_S = 5.0      # a running video stream re-checks its token this often (Bo
 QUEUE_S = 0.15       # pictures wait while a trip there and back takes this much longer than at best: they are queueing somewhere on the way
 DASH_COMMANDS = {"estop", "clear", "pause", "hush", "resume", "step", "ask", "motion", "camera", "mute", "unmute",
                  "follow", "find", "check", "radio", "listen", "range", "speed", "goal", "say", "sound", "talk", "trim", "music", "shutdown", "usage", "sleep",
-                 "record", "selfdrive"}
+                 "record", "selfdrive", "battery"}
 
 DASH_PAGE = """<!doctype html><html lang=en><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -159,6 +159,7 @@ async function poll(){try{
  const chips=[['AI '+(s.thinking?'thinking':'idle')],['camera '+s.camera,s.camera==='OFF'?'warn':''],['mic '+s.mic],['audio '+(s.muted?'MUTED':'on'),s.muted?'warn':''],
   ['cap '+s.cap],s.radio?['radio '+s.radio,s.radio==='connected'?'ok':'']:null,s.dist!=null?['dist '+s.dist+' cm',s.dist<20?'bad':'']:null,
   s.follow?['FOLLOWING','ok']:null,s.calibrating?['CALIBRATING','warn']:null,s.sleep?['sleeping','warn']:null,[s.model+' / '+s.effort],['$'+s.cost.toFixed(3)+' this run'],
+  s.battery?['battery '+(s.battery.percent==null?'?':s.battery.percent+'%')+(s.battery.full?' full':s.battery.charging?' charging':''),s.battery.percent==null?'warn':s.battery.low?'bad':'']:null,
   s.usage&&s.usage.all!=null?['today $'+s.usage.today.toFixed(2)+' · all $'+s.usage.all.toFixed(2)]:null,
   s.vitals&&s.vitals.temp_c!=null?[Math.round(s.vitals.temp_c)+' °C',s.vitals.temp_c>=80?'bad':s.vitals.temp_c>=70?'warn':'']:null,
   s.vitals&&s.vitals.load!=null?['load '+s.vitals.load.toFixed(1),s.vitals.load>3.5?'warn':'']:null,
@@ -258,6 +259,7 @@ class StreamServer:
                 "radio": c.radio.state if c.radio else "", "dist": None if dist is None else round(dist),
                 "follow": c.follower.active, "calibrating": bool(c.calibrating), "cost": ctl.cost,
                 "power": bool(getattr(c, "power", None) and c.power.allows("dashboard")),
+                "battery": c.battery.status() if getattr(c, "battery", None) else None,
                 "music_enabled": bool(c.music), "music": c.music.describe() if c.music else "",
                 "model": c.cfg.brain.model.replace("claude-", ""), "effort": c.cfg.brain.effort,
                 "auto": bool(ctl.auto), "going": bool(c.home.goer and c.home.goer.active),

@@ -465,6 +465,7 @@ class Brain(threading.Thread):
         self.radio, self.follower, self.music = radio, follower, music
         self.index = index if index is not None and index.enabled else None
         self.home = home if home is not None and home.enabled else None
+        self.battery = None       # set by the controller when there is a battery board; only read here
         self.timeline = None      # set by the controller; records ticks and tool calls when enabled
         self.people = people or People(Path("/dev/null"))
         self.cfg, self.c, self.memory = cfg, controls, memory
@@ -780,6 +781,8 @@ class Brain(threading.Thread):
             self.c.chat.extend(f"operator: {m}" for m in inbox)
         if self._range_text():
             lines.append(self._range_text())
+        if self.battery is not None and (line := self.battery.line()):
+            lines.append(line)
         if self.faces is not None and (face_line := self.faces.status_line()):
             lines.append(face_line)
         if self.home:

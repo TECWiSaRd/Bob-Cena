@@ -31,7 +31,7 @@ import history
 
 log = logging.getLogger("bob.alerts")
 
-ALL_KINDS = ("start", "restart", "stopped", "estop", "camera", "power", "update", "vitals")
+ALL_KINDS = ("start", "restart", "stopped", "estop", "camera", "power", "battery", "update", "vitals")
 
 
 def _valid_url(url: str) -> bool:

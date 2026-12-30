@@ -29,6 +29,9 @@ python3 -m venv --system-site-packages .venv
 echo "== Laser distance sensor library (only needed if you fit a VL53L1X; manual 09)"
 .venv/bin/pip install vl53l1x || echo "(vl53l1x not installed; fine unless you use the laser sensor)"
 
+echo "== Battery board library (only needed for the Waveshare UPS HAT (E); manual 38)"
+.venv/bin/pip install smbus2 || echo "(smbus2 not installed; fine unless you use the battery board)"
+
 echo "== micro:bit support (only needed if you drive Bob with a micro:bit; manual 27)"
 .venv/bin/pip install pyserial || echo "(pyserial not installed; fine unless you use a micro:bit)"
 .venv/bin/pip install bleak || echo "(bleak not installed; fine unless you use a micro:bit over Bluetooth)"

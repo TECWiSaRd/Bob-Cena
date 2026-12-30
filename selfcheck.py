@@ -212,6 +212,13 @@ def run_checks(ctrl, base: Path, run=_run, read=_read, which=shutil.which) -> li
             ok, why = power.capable()
             add(OK if ok else WARN, "power off", f"/shutdown works ({why}); allowed for: {', '.join(ctrl.cfg.power.who)}" if ok else why)
 
+    battery = getattr(ctrl, "battery", None)
+    if battery is None:
+        add(OFF, "battery", "not read ([battery] enabled = false)")
+    else:
+        level, detail = battery.check()
+        add({"ok": OK, "warn": WARN, "off": OFF, "fail": FAIL}[level], "battery", detail)
+
     usb = getattr(ctrl, "usb", None)
     if usb is not None:
         level, detail = usb.check()

@@ -76,6 +76,13 @@ class PowerControl:
             self.requested = True
         return True, ""
 
+    def at_once(self) -> tuple[bool, str]:
+        """Without the two steps: only for Bob's own battery monitor (battery.py), when the battery is empty."""
+        ok, why = self.capable()
+        if ok:
+            self.requested = True
+        return ok, "" if ok else why
+
     def cancel(self, who: str) -> str:
         with self._lock:
             had = self._pending.pop(who, None) is not None

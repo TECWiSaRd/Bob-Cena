@@ -427,6 +427,11 @@ class StatusTab extends StatelessWidget {
             spacing: 8,
             runSpacing: 8,
             children: [
+              if (batteryText(st['battery']) case final battery?)
+                StatChip(
+                  battery,
+                  color: batteryLow(st['battery']) ? scheme.error : null,
+                ),
               if (statusNumber(vitals['temp_c']) case final temp?)
                 StatChip(
                   '${temp.round()} °C',

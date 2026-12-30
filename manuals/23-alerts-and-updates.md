@@ -41,6 +41,7 @@ enabled = true
 | `estop` | the emergency stop was pressed, and by whom | yes |
 | `camera` | the camera driver hung and Bob is restarting himself | yes |
 | `power` | someone confirmed `/shutdown` | yes |
+| `battery` | the battery is low or empty, or can't be read (only with a battery board, manual 38) | yes |
 | `update` | an update was installed (or failed) | yes |
 | `vitals` | the Pi is hot (80 C+), has weak power, is nearly out of disk or memory (once an hour each) | yes |
 | `start`, `stopped` | every start and every clean stop | no (add them to `notify` if you want them) |

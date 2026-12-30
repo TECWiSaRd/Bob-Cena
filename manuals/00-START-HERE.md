@@ -53,6 +53,7 @@ This folder has one manual for each part of Bob. Each manual is written so you c
 | 35 | [Checking the wheels, and recording a drive](35-wiring-check-and-drive-recorder.md) | after rewiring: which pins, and one wheel at a time; and keeping pictures with the steering, to look back at or as a way to drive by himself |
 | 36 | [Routines, and the activity history](36-routines-and-history.md) | things Bob does at set times; and a searchable record of who changed what |
 | 37 | [Self-driving](37-self-driving.md) | an experiment: he follows a way you drove once, and can drive it himself while you hold a button next to him |
+| 38 | [A battery Bob can read](38-battery.md) | running on a battery board: how full it is, a warning, and a clean power-off before it is empty |
 
 Two more guides live in the main project folder:
 - [TRAINING_HEY_BOB.md](../TRAINING_HEY_BOB.md): training a better "Hey Bob" wake word.
