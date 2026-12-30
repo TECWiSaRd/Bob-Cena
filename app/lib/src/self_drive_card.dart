@@ -36,6 +36,10 @@ class SelfDriveCard extends StatelessWidget {
     final route = '${sd['route'] ?? ''}';
     final routes = [for (final r in (sd['routes'] as List? ?? const [])) '$r'];
     if (route.isNotEmpty && !routes.contains(route)) routes.insert(0, route);
+    final checks = switch (sd['checks']) {
+      final Map<dynamic, dynamic> m => m,
+      _ => const <dynamic, dynamic>{},
+    };
     final scheme = Theme.of(context).colorScheme;
     void change(Map<String, dynamic> patch, String command) => flip(context, {
       'selfdrive': {...sd, 'suggestion': null, ...patch},
@@ -104,14 +108,29 @@ class SelfDriveCard extends StatelessWidget {
                   hint: const Text('Choose a recorded drive as the route'),
                   items: [
                     for (final r in routes)
-                      DropdownMenuItem(value: r, child: Text(routeLabel(r))),
+                      DropdownMenuItem(
+                        value: r,
+                        child: Text(
+                          '${routeLabel(r)}${switch (checks[r]) {
+                            'good' => ' (good)',
+                            'watch' => ' (usable)',
+                            'again' => ' (record again)',
+                            _ => '',
+                          }}',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
                   ],
                   onChanged: (v) {
                     if (v != null && v != route) {
-                      change({'route': v}, '/selfdrive route $v');
+                      change({
+                        'route': v,
+                        'check': null,
+                      }, '/selfdrive route $v');
                     }
                   },
                 ),
+              if (sd['check'] case final Map<dynamic, dynamic> c) _Check(c),
             ],
             if (on) ...[const SizedBox(height: 8), _Now(sd, models[model])],
             if (on && steer && s.may('drive')) ...[
@@ -124,6 +143,43 @@ class SelfDriveCard extends StatelessWidget {
             ],
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// What Bob found when he looked through the chosen drive: would it make a good route? (/selfdrive check)
+class _Check extends StatelessWidget {
+  const _Check(this.check);
+  final Map<dynamic, dynamic> check;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final verdict = '${check['verdict']}';
+    final (icon, color) = switch (verdict) {
+      'good' => (Icons.check_circle_outline, scheme.primary),
+      'watch' => (Icons.info_outline, scheme.onSurfaceVariant),
+      'checking' => (Icons.hourglass_empty, scheme.onSurfaceVariant),
+      _ => (Icons.warning_amber, scheme.error),
+    };
+    return Padding(
+      key: const Key('self-drive-check'),
+      padding: const EdgeInsets.only(top: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 18, color: color),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              verdict == 'checking'
+                  ? 'Looking through this drive...'
+                  : '${check['text']}',
+              style: const TextStyle(fontSize: 12),
+            ),
+          ),
+        ],
       ),
     );
   }

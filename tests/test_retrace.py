@@ -195,7 +195,7 @@ class InTheRoom(unittest.TestCase):
         self.assertEqual(guide.trouble, "")
         for n in range(7, 12):
             guide.see(dark, n * 0.2)                                          # but a covered lens is
-        self.assertEqual(guide.trouble, "lost")
+        self.assertEqual(guide.trouble, "bare")
 
     # ---- the route
     def test_a_pause_in_the_recorded_drive_is_no_part_of_the_way(self):

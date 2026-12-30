@@ -5,7 +5,6 @@ Use two recordings of the same way: one as the route, the other as the drive. Wi
 looking for, which is far easier than real life."""
 from __future__ import annotations
 
-import json
 import statistics
 import time
 from pathlib import Path
@@ -16,7 +15,6 @@ from .models import NAMES, Navigator, prepare
 TURNING = 0.12             # a person steering harder than this was turning on purpose
 NEAR = 0.2                 # and this close to theirs is a good match when going straight
 PACE = 0.6                 # how fast Bob goes by himself ([selfdrive] pace)
-FOV, LEAST = 87.0, 0.45    # what the camera sees and the power that just turns the wheels, for a recording without notes about them
 
 
 class ByModel:
@@ -63,23 +61,14 @@ class ByMemory:
         return {"left": left, "right": right, "arrived": g.arrived, "why": g.trouble, "ms": 1000 * (time.perf_counter() - t)}
 
 
-def notes(folder: Path) -> dict:
-    """What the recorder wrote about the camera and the motors."""
-    try:
-        found = json.loads((folder / "info.json").read_text())
-        return {k: float(found[k]) for k in ("fov_deg", "least_power") if k in found}
-    except (OSError, ValueError, TypeError):
-        return {}
-
-
 def compare(drive: Path, route: Path, model, limit: int = 2000, fov: float | None = None, least: float | None = None) -> dict:
     """`model` is a models.Model, or "memory"."""
     rows, way = routes.forward(routes.read_frames(drive))[:limit], routes.forward(routes.read_frames(route))
     if len(rows) < 12 or len(routes.pick(way)) < 3:
         raise ValueError("these recordings are too short: a few seconds of driving forward are needed in each")
-    known = notes(route)
+    known = routes.notes(route)
     guide = ByModel(route, way, model) if model != "memory" else ByMemory(
-        route, way, fov or known.get("fov_deg", FOV), known.get("least_power", LEAST) if least is None else least)
+        route, way, fov or known.get("fov_deg", routes.FOV), known.get("least_power", routes.LEAST) if least is None else least)
     turns, straights, times, arrived, stood = [], [], [], False, 0
     for row in rows:
         s = guide.see((drive / row["file"]).read_bytes(), row)

@@ -1,7 +1,8 @@
-"""python -m driver get-models | pair ADDRESS | run | compare DRIVE [ROUTE]      (manual 37)"""
+"""python -m driver get-models | pair ADDRESS | run | compare DRIVE [ROUTE] | check DRIVE      (manual 37)"""
 from __future__ import annotations
 
 import argparse
+import json
 import socket
 import sys
 from pathlib import Path
@@ -23,7 +24,24 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("route", type=Path, nargs="?")
             p.add_argument("--fov", type=float, help="for Memory: how many degrees Bob's camera sees from left to right (else the recording's notes)")
             p.add_argument("--least", type=float, help="for Memory: his lowest motor power, dc_min_duty (else the recording's notes)")
+    p = sub.add_parser("check", help="is a recorded drive good enough to be a route for Memory?")
+    p.add_argument("drive", type=Path)
+    p.add_argument("--fov", type=float, help="how many degrees Bob's camera sees from left to right (else the recording's notes)")
+    p.add_argument("--least", type=float, help="his lowest motor power, dc_min_duty (else the recording's notes)")
+    p.add_argument("--json", action="store_true", help="the answer for a program (Bob uses it)")
     a = ap.parse_args(argv)
+    if a.what == "check":
+        from . import check, retrace, route
+        if retrace.cv2 is not None:
+            retrace.cv2.setNumThreads(1)          # (on Bob it has to leave room for everything else)
+        try:
+            known = route.notes(a.drive)
+            found = check.check(a.drive, a.fov or known.get("fov_deg", route.FOV), known.get("least_power", route.LEAST) if a.least is None else a.least)
+        except (OSError, ValueError) as e:
+            print(e, file=sys.stderr)
+            return 1
+        print(json.dumps({**found, "text": check.words(found)}) if a.json else check.words(found))
+        return 0
     from .link import Link, LinkError, split_address
     try:
         if a.what == "get-models":

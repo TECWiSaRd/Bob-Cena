@@ -119,6 +119,30 @@ void main() {
     expect(bob.sent, ['/selfdrive on', '/selfdrive route 2026-12-21_090000']);
   });
 
+  testWidgets('it says whether the chosen drive makes a good route', (t) async {
+    Map<String, dynamic> checked(String verdict, String text) => selfDrive(
+      model: 'memory',
+      more: {
+        'checks': {'2026-12-20_101500': verdict, '2026-12-21_090000': 'good'},
+        'check': {'verdict': verdict, 'text': text},
+      },
+    );
+    final (s, _) = await start(t, checked('checking', ''));
+    expect(find.text('Looking through this drive...'), findsOneWidget);
+    s
+      ..status = {
+        'selfdrive': checked('again', 'places 9 to 24: he turned on the spot'),
+      }
+      ..notifyListeners();
+    await t.pump();
+    expect(find.textContaining('he turned on the spot'), findsOneWidget);
+    expect(find.text('2026-12-20 at 10:15:00 (record again)'), findsOneWidget);
+    await t.tap(find.byKey(const Key('self-drive-route')));
+    await t.pumpAndSettle();
+    expect(find.text('2026-12-21 at 09:00:00 (good)'), findsWidgets);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('without a route it cannot be switched on', (t) async {
     final (_, bob) = await start(t, selfDrive(route: ''));
     await t.tap(find.byKey(const Key('self-drive-on')));

@@ -28,12 +28,21 @@ def _pattern(rng, h: int, w: int) -> np.ndarray:
 
 
 class Room:
-    def __init__(self, seed: int = 1):
+    def __init__(self, seed: int = 1, plain: tuple[float, float] | None = None):
+        """`plain`: between these two distances from the start there is nothing to see, only bare walls and an even floor."""
         rng = np.random.default_rng(seed)
         self.sides = [_pattern(rng, 250, 520) for _ in range(4)]
         self.floor = _pattern(rng, 520, 260) * 0.35 + 90                      # (floors are duller than walls)
         self.furniture = [(side * rng.uniform(32, 55), z, rng.uniform(14, 40), rng.uniform(20, 90), rng.uniform(20, 235))      # on both sides of the way
                           for z in range(30, 330, 42) for side in (-1, 1)]
+        if plain:
+            a, b = (int(z - WALLS[1][0]) for z in plain)
+            for side in self.sides[:2]:
+                side[:, a:b] = 150
+            if plain[1] >= WALLS[1][1]:
+                self.sides[2][:] = 150
+            self.floor[a:b] = 100
+            self.furniture = [f for f in self.furniture if not plain[0] - 10 < f[1] < plain[1] + 10]
         self.thing = None                                                     # something that wasn't there: (x, z, width, height, shade)
         f = (WIDTH / 2) / math.tan(math.radians(FOV / 2))
         self._right, self._down = np.meshgrid((np.arange(WIDTH) - (WIDTH - 1) / 2) / f, (np.arange(HEIGHT) - (HEIGHT - 1) / 2) / f)
@@ -73,8 +82,9 @@ def power(speed: float, cap: float) -> float:
 class Robot:
     """Bob in the room. `grip`: degrees a second for a full difference between the wheels; `pull`: how he turns when both do the same."""
 
-    def __init__(self, room: Room, x=0.0, z=0.0, heading=0.0, grip=45.0, pull=0.0, cap=0.8, light=1.0):
+    def __init__(self, room: Room, x=0.0, z=0.0, heading=0.0, grip=45.0, pull=0.0, cap=0.8, light=1.0, noise=0.0, shutter=0.0):
         self.room, self.x, self.z, self.heading, self.grip, self.pull, self.cap, self.light = room, x, z, heading, grip, pull, cap, light
+        self.noise, self.shutter, self._rng = noise, shutter, np.random.default_rng(0)      # grain (shades of grey); how long a picture takes (seconds)
         self.wheels, self.until, self.t = (0.0, 0.0), 0.0, 0.0
         self._turning = self._going = 0.0
 
@@ -99,17 +109,26 @@ class Robot:
         self.t += seconds
 
     def picture(self) -> bytes:
-        return self.room.picture(self.x, self.z, self.heading, self.light)
+        if not self.noise and not self.shutter:
+            return self.room.picture(self.x, self.z, self.heading, self.light)
+        look = self.room.look(self.x, self.z, self.heading, self.light).astype(np.float32)
+        smear = int(abs(self._turning) * self.shutter * WIDTH / FOV)          # turning while the picture is taken blurs it sideways
+        if smear > 1:
+            look = cv2.blur(look, (smear, 1))
+        look = np.clip(look + self._rng.normal(0, self.noise or 1e-6, look.shape), 0, 255).astype(np.uint8)
+        return cv2.imencode(".jpg", look, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
 
 
-def drive_by_hand(room: Room, folder: Path, name: str, seconds: float = 14.0, fps: int = 5, wanted=lambda t: 14 * math.sin(t / 2.2), **robot):
-    """A person drives him along a bend and it is recorded, as recorder.py does. Returns the way he went: [(x, z)]."""
+def drive_by_hand(room: Room, folder: Path, name: str, seconds: float = 14.0, fps: int = 5, wanted=lambda t: 14 * math.sin(t / 2.2), wheels=lambda t: None, **robot):
+    """A person drives him along a bend and it is recorded, as recorder.py does. Returns the way he went: [(x, z)]. `wheels` can take over: it gives
+    (left, right) for this moment, or None."""
     path = Path(folder) / name
     path.mkdir(parents=True)
     bob, rows, went = Robot(room, **robot), [], []
     for i in range(int(seconds * fps)):
         turn = max(-1.0, min(1.0, (wanted(bob.t) - bob.heading) / 12))
         left, right = 0.6 - 0.4 * max(0.0, turn), 0.6 + 0.4 * min(0.0, turn)
+        left, right = wheels(bob.t) or (left, right)
         file = f"{i + 1:06d}.jpg"
         (path / file).write_bytes(bob.picture())
         rows.append({"t": round(bob.t, 3), "left": round(left, 3), "right": round(right, 3), "strafe": 0, "cap": bob.cap, "by": "hand", "dist": None, "file": file})

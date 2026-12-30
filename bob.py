@@ -41,6 +41,7 @@ from faces import FaceBook, FaceService, SFaceBackend
 from colors import NAMES as COLOR_NAMES, ColorFinder, ColorFollower
 from dance import NAMES as DANCE_NAMES, Dancer
 from recorder import DriveRecorder
+from routecheck import RouteChecker
 from selfdrive import MODELS as DRIVE_MODELS, SelfDrive
 from routines import Routines
 import history
@@ -112,7 +113,7 @@ Commands (text without a leading / is said to Bob; /ask TEXT makes him answer no
   /routines             things Bob does at set times: /routine add NAME at 07:30 weekdays do say good morning; music play (owner; manual 36)
   /history [words]      what happened: routines, profile changes, devices, tablet PINs, owner commands, emergency stops (owner; manual 36)
   /record on [minutes]  keep pictures together with the steering, for a self-driving model (owner; anyone can /record off). manual 35
-  /selfdrive            along a way you recorded: says how to steer, or drives while you hold the button in the app (on|off, model, route). manual 37
+  /selfdrive            along a way you recorded: says how to steer, or drives while you hold the button in the app (on|off, model, route, check). manual 37
   /color follow COLOR   drive toward that colour until stopped (/color follow off, /stop, /estop); /color alone just looks
   /follow [seconds]     follow the nearest face (default 30 s); /follow off stops it
   /find [seconds]       turn slowly on the spot until a face is seen, then say so (/find off stops)
@@ -291,7 +292,8 @@ class Controller:
         if cfg.selfdrive.enabled:                      # (it is never given the wheels, only what they are doing: see self_move)
             self.selfdrive = SelfDrive(cfg.selfdrive, BASE / "recordings", wheels=self._wheels_now, fov=cfg.camera.fov_deg,
                                        picture=lambda: self.stream.hub.get() if self.stream else self.camera.capture_jpeg(),
-                                       on_event=lambda **kw: self.timeline.record("self_drive", **kw))
+                                       on_event=lambda **kw: self.timeline.record("self_drive", **kw),
+                                       checker=RouteChecker(BASE / "recordings", cfg.camera.fov_deg, least=lambda: self._wheels_now()[2]))
         if cfg.record.enabled:
             self.recorder = DriveRecorder(cfg.record, BASE / "recordings", self.drive,
                                           picture=lambda: self.stream.hub.get() if self.stream else self.camera.capture_jpeg(),
@@ -299,7 +301,7 @@ class Controller:
                                           distance=lambda: self.ranger.distance_cm if self.ranger.enabled else None,
                                           suggestion=lambda: self.selfdrive.current() if self.selfdrive else None,
                                           notes=lambda: {"fov_deg": cfg.camera.fov_deg, "least_power": self._wheels_now()[2]},
-                                          on_end=lambda result: self.timeline.record("recording", result=result))
+                                          on_end=self._recorded)
         if cfg.colors.enabled:
             try:
                 self.colors = ColorFinder(cfg.colors, cfg.camera.fov_deg)
@@ -631,6 +633,12 @@ class Controller:
                 return name
         return ""
 
+    def _recorded(self, result: str) -> None:
+        """A recording ended: would it make a good route? (routecheck.py works that out in its own time)"""
+        self.timeline.record("recording", result=result)
+        if self.selfdrive is not None and self.selfdrive.checker is not None and self.recorder.frames:
+            self.selfdrive.checker.ask(self.recorder.name)
+
     def _wheels_now(self) -> tuple[float, float, float, float]:
         """For self-driving to look at: what the wheels were told (left, right), the least power that turns them, and the speed cap."""
         d = self.drive
@@ -781,7 +789,9 @@ class Controller:
             err = sd.set_route(words[1])
             return f"can't use that: {err}" if err else f"route {sd.route}: {sd.state()['pictures']} pictures" + \
                 ("" if sd.model == "memory" else ". While it is on, the driving computer gets them and what the camera sees")
-        return f"usage: /selfdrive | on | off | model {'|'.join(DRIVE_MODELS)} | route NAME|none"
+        if word == "check" and len(words) <= 2:
+            return sd.check(words[1] if len(words) == 2 else "")
+        return f"usage: /selfdrive | on | off | model {'|'.join(DRIVE_MODELS)} | route NAME|none | check [NAME]"
 
     def dance_command(self, words: list[str]) -> str:
         """/dance [party|wiggle|spin|steps] [seconds]: a little dance that keeps him roughly in one spot. /dance off stops it."""
@@ -1358,6 +1368,8 @@ class Controller:
         self.stop_color_follow("shutting down")
         if self.selfdrive is not None:
             self.selfdrive.stop()
+            if self.selfdrive.checker is not None:
+                self.selfdrive.checker.close()
             if self.selfdrive.memory is not None:
                 self.selfdrive.memory.close()
         self.routines.stop()

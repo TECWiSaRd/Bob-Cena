@@ -24,6 +24,7 @@ seconds, and Memory followed it to the end. They are still there to compare with
 - He steers back to the line when he drifts off it, and learns how your floor turns him while he drives.
 - He stops by himself when he doesn't recognise the place, when something new stands in front of him, when his wheels turn but he isn't getting
   anywhere, and at the end.
+- He also stops where there is too little to see: in the dark, or with only a bare wall in front of him.
 - **He can miss things.** In simulation he noticed 188 of 192 new things in his way. The other four were lower than his camera, about 5 inches
   tall, and he ran into them. A shoe, a cable, a toy, a pet or the edge of a stair may not stop him. **You are the one who watches the floor.**
 - Don't use it near stairs, or near small children and pets.
@@ -44,8 +45,8 @@ steer = true       # leave this out to see suggestions only
 
 1. **Record the way.** `/record on`, drive him along it once, `/record off` (manual 35). Go steadily and forward, with gentle turns, and start and end
    where he should. A bit of tape on the floor marks the start.
-2. **In the app**, on the Drive page, under **Self-driving**: choose that recording, pick **Memory**, and switch it on. He needs a second or two to
-   learn the way.
+2. **In the app**, on the Drive page, under **Self-driving**: choose that recording and pick **Memory**. Under it you see whether it is a good route
+   (see below). If it is, switch it on. He needs a second or two to learn the way.
 3. **Put him back at the start**, facing the same way, within about 2 inches of where he was.
 4. **Drive him along it by hand first**, and watch the arrow. It should point the way you are steering, and the place on the route should count up. If
    he often says that he doesn't recognise the place, record the way again before you go on.
@@ -61,7 +62,30 @@ The same from the console, except the button:
 /selfdrive route 2026-12-20_101500     use that recording as the route (none = forget it)
 /selfdrive model memory                or gnm, or vint; he remembers it
 /selfdrive on                          and off
+/selfdrive check                       is it a good route? (or: /selfdrive check 2026-12-20_101500)
 ```
+
+## Is it a good route?
+
+After every recording Bob looks through his pictures and tells you if the drive would make a good route. It takes him about a fifth of the time you
+drove. He names the weak places with the same numbers that count up in the app while he drives:
+
+| What he says | What it means |
+|---|---|
+| **good** | nothing in the recording would get him lost |
+| **usable** | he should manage, but watch him in the places he names |
+| **record again** | he would probably stop or go wrong there. You can still try it |
+
+What he looks for:
+
+- **Dark places and bare walls.** With nothing to see, he can't tell where he is.
+- **Turning on the spot.** He can only make gentle turns by himself, so take corners in a wide bend.
+- **Backing up.** By himself he only goes forward.
+- **The view changing all at once**, because of a fast turn or something in front of the camera.
+- **A start that looks like another place** on the way.
+
+He can only judge the recording. "Good" doesn't mean the floor is clear, and it says nothing about what has changed in the room since. The limits were
+set with made-up rooms and two real drives, so trust your own eyes first.
 
 ## When he stops by himself
 
@@ -69,6 +93,7 @@ The app says why, and a phone buzzes. That press is over then: **he never sets o
 
 | What it says | What to do |
 |---|---|
+| he can't see enough here to know where he is | switch a light on. If it is a bare wall, put something in his view and record the way again |
 | he doesn't recognise this place | put him back on the way, facing along it. If it keeps happening there, the light or the furniture has changed: record the way again |
 | something ahead looks different from the drive he remembers | look what it is. Move it, or drive him past it by hand. If it is there to stay, record the way again |
 | the wheels are on but he isn't getting anywhere | he is stuck on something, or the battery is low |

@@ -25,6 +25,7 @@ PLACE, FAR, NEAR = slice(0, 50), slice(0, 40), slice(40, 60)      # the rows tha
 EVEN = 9                                     # rows and columns over which light and shade are evened out
 WIDEST = 40.0                                # degrees: turned further than this from the route, he doesn't recognise it
 JUMP = 0.3                                   # less alike than this, two pictures say nothing about the turn between them
+LITTLE = 0.15                                # a picture with less detail than this (bare walls, or the dark) looks the same wherever he is
 MOST_VIEWS = 600                             # a route is remembered with this many pictures at the most (75 MB)
 
 
@@ -34,6 +35,8 @@ class View:
     flat: "np.ndarray"                       # laid out by angle, light and shade evened out
     waves: "np.ndarray"                      # the same as waves along each row (sliding is quick that way)
     sums: dict                               # for each band of rows: the strength of its columns, added up from the left
+    detail: float = 1.0                      # how much there is to see in it: 0.2 to 0.5 in an ordinary room, about 0.1 before a bare wall
+    light: float = 128.0                     # how bright it is: 0 to 255
 
 
 class Eye:
@@ -69,7 +72,8 @@ class Eye:
         v = (v - mean) / (spread + 4.0)
         strength = v * v
         sums = {band.start * 100 + band.stop: np.concatenate([[0.0], np.cumsum(strength[band].sum(0), dtype=np.float64)]) for band in (PLACE, FAR, NEAR)}
-        return View(v, np.fft.rfft(v, 2 * self.columns, axis=1).astype(np.complex64), sums)
+        detail = float(sums[PLACE.start * 100 + PLACE.stop][-1]) / (PLACE.stop - PLACE.start) / self.columns
+        return View(v, np.fft.rfft(v, 2 * self.columns, axis=1).astype(np.complex64), sums, detail, float(gray.mean()))
 
     def compare(self, now: View, others: list[View], band: slice = PLACE):
         """(degrees he is turned to the left of each, how alike each looks: 1 = the same)"""
@@ -125,18 +129,22 @@ class Route:
         return len(self.views)
 
     @classmethod
-    def load(cls, eye: Eye, pictures, every: float = 0.5) -> "Route":
-        """`pictures` gives (JPEG, seconds of driving since the one before, power) for the whole drive; a view is kept about `every` so many seconds."""
+    def load(cls, eye: Eye, pictures, every: float = 0.5, tell=None) -> "Route":
+        """`pictures` gives (JPEG, seconds of driving since the one before, power) for the whole drive; a view is kept about `every` so many seconds.
+        `tell` hears about every picture (check.py): (view or None, seconds of driving so far, degrees turned since the last, how alike it is)."""
         kept, last, facing, at, since = [], None, 0.0, 0.0, 0.0
         for jpeg, gap, power in pictures:
             view = eye.see(jpeg)
             if view is None:
+                if tell:
+                    tell(None, at, 0.0, 1.0)
                 continue
             at, since = at + gap, since + gap
-            if last is not None:
-                turned, alike = eye.compare(view, [last])
-                if alike[0] > JUMP:
-                    facing += float(turned[0])
+            turned, alike = eye.compare(view, [last]) if last is not None else ([0.0], [1.0])
+            if last is not None and alike[0] > JUMP:
+                facing += float(turned[0])
+            if tell:
+                tell(view, at, float(turned[0]), float(alike[0]))
             last, row = view, (view, facing, at, power)
             if not kept or since >= every - 1e-6:
                 kept.append(row)
@@ -146,7 +154,7 @@ class Route:
         return cls(*([r[i] for r in kept] for i in range(4)))
 
     @classmethod
-    def read(cls, eye: Eye, folder: Path, rows: list[dict], least: float) -> "Route":
+    def read(cls, eye: Eye, folder: Path, rows: list[dict], least: float, tell=None) -> "Route":
         """From a recording: its rows as route.forward gives them, and the power that just turns his wheels (dc_min_duty)."""
         gaps = [min(max(b["t"] - a["t"], 0.0), 0.5) for a, b in zip(rows[:1] + rows, rows)]      # (a pause in the drive is not driving)
 
@@ -154,7 +162,7 @@ class Route:
             for row, gap in zip(rows, gaps):
                 w = Wheels(least, row.get("cap", 1.0))
                 yield (Path(folder) / row["file"]).read_bytes(), gap, max(0.0, (w.power(row["left"]) + w.power(row["right"])) / 2)
-        return cls.load(eye, pictures(), max(0.5, sum(gaps) / MOST_VIEWS))
+        return cls.load(eye, pictures(), max(0.5, sum(gaps) / MOST_VIEWS), tell)
 
 
 class Wheels:
@@ -232,7 +240,7 @@ class Retracer:
         self.eye, self.route, self.wheels, self.floor = eye, route, wheels, floor or Floor()
         self.at, self.found = 0.0, False
         self.off = self.beside = self.alike = 0.0      # degrees turned to the left of the route, cm to the left of its line, how alike the place looks
-        self.blocked = self.stuck = False
+        self.blocked = self.stuck = self.bare = False
         self._strange = 0
         self._guesses: list[int] = []
         self._sure_at = float("-inf")
@@ -268,7 +276,11 @@ class Retracer:
 
     def _place(self, view: View, now: float, pushed: float) -> None:
         route, n = self.route, len(self.route)
+        self.bare = view.detail < LITTLE                                      # (one bare wall is as good as another: he would feel sure, and wander off)
         if not self.found:
+            if self.bare:
+                self.alike, self.blocked, self._strange, self._guesses = 0.0, False, 0, []
+                return
             off, alike = self.eye.compare(view, route.views)
             best, early = int(np.argmax(alike)), int(np.argmax(alike[:n // 2]))
             if best >= n - 4 and alike[early] > max(self.FOUND, alike[best] - 0.2):
@@ -283,7 +295,7 @@ class Retracer:
         low, high = max(0, int(self.at) - self.BACK), min(n, int(self.at) + self.ON + 1)
         off, alike = self.eye.compare(view, route.views[low:high])
         best = int(np.argmax(alike - 0.01 * np.abs(np.arange(low, high) - self.at)))
-        self.alike = float(alike[best])
+        self.alike = 0.0 if self.bare else float(alike[best])
         if self.alike < self.SURE:
             self.found = now - self._sure_at <= self.DOUBT_S
             return
@@ -316,8 +328,8 @@ class Retracer:
 
     @property
     def trouble(self) -> str:
-        """Why he shouldn't go on: "lost", "end", "stuck" or "blocked". Empty when he can."""
-        return "lost" if not self.found else "end" if self.arrived else "stuck" if self.stuck else "blocked" if self.blocked else ""
+        """Why he shouldn't go on: "bare", "lost", "end", "stuck" or "blocked". Empty when he can."""
+        return ("bare" if self.bare else "lost") if not self.found else "end" if self.arrived else "stuck" if self.stuck else "blocked" if self.blocked else ""
 
     def steer(self, pace: float) -> tuple[float, float]:
         """(left, right), 0 to 1, to go on along the route; both 0 when there is trouble."""

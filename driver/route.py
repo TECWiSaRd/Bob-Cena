@@ -11,6 +11,7 @@ from pathlib import Path
 PICTURE = re.compile(r"\d{6}\.jpg")
 EVERY_S = 1.0          # the spacing the models' authors use for their routes
 LONGEST = 600          # pictures: ten minutes of driving
+FOV, LEAST = 87.0, 0.45    # what the camera sees and the power that just turns the wheels, for a recording without notes about them
 
 
 def turn_of(left: float, right: float) -> float:
@@ -33,6 +34,12 @@ def read_frames(folder: Path) -> list[dict]:
     return rows
 
 
+def usable(folder: Path) -> list[dict]:
+    """The rows whose picture is really there (a link to something else doesn't count)."""
+    folder = Path(folder)
+    return [r for r in read_frames(folder) if (folder / r["file"]).is_file() and not (folder / r["file"]).is_symlink()]
+
+
 def forward(rows: list[dict]) -> list[dict]:
     """Only where he was driving on or turning: standing still and backing up are no part of the way."""
     return [r for r in rows if max(abs(r["left"]), abs(r["right"])) > 0.01 and r["left"] + r["right"] > -0.05]
@@ -53,3 +60,12 @@ def pick(rows: list[dict], every: float = EVERY_S) -> list[dict]:
     if out[-1] is not rows[-1]:
         out.append(rows[-1])
     return out
+
+
+def notes(folder: Path) -> dict:
+    """What the recorder wrote about the camera and the motors."""
+    try:
+        found = json.loads((folder / "info.json").read_text())
+        return {k: float(found[k]) for k in ("fov_deg", "least_power") if k in found}
+    except (OSError, ValueError, TypeError):
+        return {}

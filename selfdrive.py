@@ -25,7 +25,8 @@ from recorder import NAME
 log = logging.getLogger("bob.selfdrive")
 
 MODELS = {"memory": "Memory", "gnm": "GNM", "vint": "ViNT"}
-WHY = {"lost": "he doesn't recognise this place", "end": "this is the end of the route", "stuck": "the wheels are on but he isn't getting anywhere",
+WHY = {"lost": "he doesn't recognise this place", "bare": "he can't see enough here to know where he is: it is too dark, or there is only a bare wall",
+       "end": "this is the end of the route", "stuck": "the wheels are on but he isn't getting anywhere",
        "blocked": "something ahead looks different from the drive he remembers"}
 DRIVER_SEEN_S = 10.0       # a driving computer that asked for something this recently is connected
 HELD_S = 1.5               # a press not heard of for this long is over, so a connection that comes back can't start him again
@@ -44,8 +45,10 @@ class SelfDrive:
     """`picture` and `wheels` are for memory: the newest camera picture, and (left, right, least power, speed cap) of the wheels at this moment, to
     look at only. Without them there is just the driving computer."""
 
-    def __init__(self, cfg, recordings: Path, clock=time.monotonic, picture=None, wheels=None, fov: float = 87.0, on_event=lambda **kw: None):
+    def __init__(self, cfg, recordings: Path, clock=time.monotonic, picture=None, wheels=None, fov: float = 87.0, on_event=lambda **kw: None,
+                 checker=None):
         self.cfg, self.recordings, self._clock, self._on_event = cfg, Path(recordings), clock, on_event
+        self.checker = checker                   # says whether a drive is a good route for memory (routecheck.py)
         self._lock = threading.Lock()
         self.on = False                          # always off when Bob starts
         self.route, self._pictures, self._way = "", [], None
@@ -88,7 +91,7 @@ class SelfDrive:
         if not NAME.fullmatch(name) or folder.is_symlink() or not folder.is_dir():
             return f"there is no recording called {name} (/record lists them)"
         try:
-            rows = [r for r in routes.forward(routes.read_frames(folder)) if (folder / r["file"]).is_file() and not (folder / r["file"]).is_symlink()]
+            rows = routes.forward(routes.usable(folder))
         except (OSError, UnicodeDecodeError) as e:
             return f"couldn't read that recording: {e}"
         pictures = [folder / r["file"] for r in routes.pick(rows)]
@@ -99,7 +102,21 @@ class SelfDrive:
         self.let_go("the route was changed")
         with self._lock:
             self.route, self._pictures, self._way, self._last, self.stopped = name, pictures, (name, folder, rows), None, ""
+        if self.checker is not None and self.model == "memory":
+            self.checker.ask(name)
         return None
+
+    def check(self, name: str = "") -> str:
+        """Is this drive (or the chosen route, or the newest drive) a good route for memory?"""
+        if self.checker is None:
+            return "checking a route needs the camera and memory"
+        name = name or self.route or next(iter(sorted((n for n in self._names()), reverse=True)), "")
+        if not name:
+            return "there is no recording yet: /record on, and drive him along the way"
+        if not NAME.fullmatch(name) or name not in self._names():
+            return f"there is no recording called {name} (/record lists them)"
+        known = self.checker.ask(name)
+        return f"{name}: {known['text']}" if known else f"looking through {name}. It takes about a fifth of the time he drove; the answer comes here and in the app"
 
     def forget_route(self) -> None:
         self.stop()
@@ -268,19 +285,31 @@ class SelfDrive:
         """The newest recordings, for the app's list of routes (looked up now and then: every app asks for this all the time)."""
         now = self._clock()
         if now - self._listed_at > 5:
-            try:
-                self._listed = sorted((p.name for p in self.recordings.iterdir() if NAME.fullmatch(p.name)), reverse=True)[:12]
-            except OSError:
-                self._listed = []
-            self._listed_at = now
+            self._listed, self._listed_at = sorted(self._names(), reverse=True)[:12], now
         return self._listed
+
+    def _names(self) -> list[str]:
+        try:
+            return [p.name for p in self.recordings.iterdir() if NAME.fullmatch(p.name) and p.is_dir() and not p.is_symlink()]
+        except OSError:
+            return []
+
+    def _checks(self) -> dict:
+        """For the app: which drives make a good route, and what is wrong with the chosen one."""
+        c = self.checker
+        if c is None or self.model != "memory":
+            return {"checks": {}, "check": None}
+        verdict = lambda n: "checking" if c.checking(n) else (c.answer(n) or {}).get("verdict")
+        mine = verdict(self.route) if self.route else None
+        return {"checks": {n: v for n in self.recorded() if (v := verdict(n))},
+                "check": {"verdict": mine, "text": "" if mine == "checking" else (c.answer(self.route) or {}).get("text", "")} if mine else None}
 
     def status(self) -> dict:
         s = self.current()
         own = self.model == "memory"
         return {"on": self.on, "model": self.model, "models": MODELS, "route": self.route, "routes": self.recorded(),
                 "connected": own or self.connected(), "steer": self.may_steer(), "holding": self.holding(), "stopped": self.stopped,
-                "note": (self.note or "waiting for a picture") if own and s is None else "",
+                "note": (self.note or "waiting for a picture") if own and s is None else "", **self._checks(),
                 "suggestion": None if s is None else {**s, "words": words(s)}}
 
     def describe(self) -> str:
@@ -292,7 +321,7 @@ class SelfDrive:
         elif self.on and own:
             now += f"\n  Memory says nothing: {self.note or 'waiting for a picture'}"
         return (now + "\n  " + ("He drives while somebody holds the button in the app" if self.may_steer() else "It can't move him, it only suggests")
-                + ". (/selfdrive on|off, /selfdrive model memory|gnm|vint, /selfdrive route NAME|none)")
+                + ". (/selfdrive on|off, /selfdrive model memory|gnm|vint, /selfdrive route NAME|none, /selfdrive check [NAME])")
 
 
 class Memory:

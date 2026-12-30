@@ -248,6 +248,7 @@ class TheCommand(Case):
         self.c.local_config = self.folder / "config.local.toml"
         self.c.selfdrive.recordings = self.folder
         self.c.selfdrive.memory.begin = lambda: None                          # (these pretend pictures are not for looking at)
+        self.c.selfdrive.checker = None
         record(self.folder)
 
     def test_the_owner_sets_it_up_and_anyone_may_switch_it_off(self):
@@ -382,7 +383,7 @@ class HoldingTheButton(Case):
         self.events = []
         c.timeline = SimpleNamespace(record=lambda kind, **kw: self.events.append(kw) if kind == "self_drive" else None)
         self.clock, self.sd = Clock(), c.selfdrive
-        self.sd.recordings, self.sd._clock, self.sd.memory = self.folder, self.clock, None
+        self.sd.recordings, self.sd._clock, self.sd.memory, self.sd.checker = self.folder, self.clock, None, None
         record(self.folder)
         self.order, self.n, self.moves = driveorder.DriveOrder(self.clock), 0, []
         start = c.drive.start
