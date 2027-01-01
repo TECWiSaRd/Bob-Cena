@@ -114,7 +114,7 @@ class InTheRoom(unittest.TestCase):
             bob, guide = Robot(self.room, **start), self.guide()
             far = self.drive(bob, guide)
             self.assertEqual(guide.trouble, "end", start)
-            self.assertLess(far, abs(start.get("x", 0)) + 3, start)
+            self.assertLess(far, abs(start.get("x", 0)) + (4 if "grip" in start else 3), start)       # (a floor much unlike the recorded one)
             self.assertLess(off_the_way(self.went[-8:], bob.x, bob.z), 8, start)
 
     def test_at_another_speed_than_the_person_drove(self):
@@ -129,6 +129,38 @@ class InTheRoom(unittest.TestCase):
         self.drive(bob, self.guide(floor=floor))
         self.assertAlmostEqual(floor.pull, 5, delta=2.5)
         self.assertLess(floor.grip, 32)
+
+    def test_the_recorded_drive_shows_how_hard_the_wheels_turn_him(self):
+        """The real Bob, 2026-12-31: he thought 40 and it was 104, so he turned far too hard and lost his way after a second."""
+        for grip, pull in ((104, -4), (45, 3), (25, 0)):
+            with tempfile.TemporaryDirectory() as tmp:
+                went = drive_by_hand(self.room, tmp, NAME, grip=grip, pull=pull, noise=3)
+                folder = Path(tmp) / NAME
+                route = Route.read(self.eye, folder, routes.forward(routes.read_frames(folder)), LEAST)
+            self.assertAlmostEqual(route.floor[0], grip, delta=grip * 0.25)
+            self.assertAlmostEqual(route.floor[1], pull, delta=2.5)
+            # and with a picture that is 0.4 s old he still goes gently along the way
+            guide, bob = Retracer(self.eye, route, Wheels(LEAST, 0.8)), Robot(self.room, x=4, heading=8, grip=grip, pull=pull)
+            seen, far, turn = [bob.picture()] * 3, 0.0, 0.0
+            while bob.t < 40 and not guide.arrived:
+                guide.see(seen.pop(0), bob.t, *(bob.wheels if bob.moving else (0.0, 0.0)))
+                left, right = guide.steer(guide.pace(0.6))
+                if left or right:
+                    bob.drive(left, right, 0.4)
+                for _ in range(4):
+                    bob.pass_time(0.05)
+                    turn = max(turn, abs(bob._turning))
+                seen.append(bob.picture())
+                far = max(far, off_the_way(went, bob.x, bob.z))
+            self.assertEqual(guide.trouble, "end", grip)
+            self.assertLess(far, 9, grip)
+            self.assertLess(turn, 45, grip)
+
+    def test_never_faster_than_the_person_drove(self):
+        guide = self.guide()
+        self.assertAlmostEqual(guide.wheels.power(guide.pace(1.0)), self.route.usual, delta=0.01)
+        self.assertEqual(guide.pace(0.3), 0.3)
+        self.assertGreaterEqual(guide.pace(0.0), 0.2)
 
     # ---- stopping by himself
     def test_he_stops_before_something_new(self):
@@ -175,14 +207,56 @@ class InTheRoom(unittest.TestCase):
         for n in range(5):
             guide.see(bob.picture(), n * 0.2)
         self.assertLess(guide.at, 3)
-        bob.x, bob.z = self.went[50]
+        bob.x, bob.z = self.went[60]
         said = []
         for n in range(5, 20):
             guide.see(bob.picture(), n * 0.2)
             said.append(guide.trouble)
         self.assertIn("lost", said)
         self.assertEqual(guide.trouble, "")
-        self.assertAlmostEqual(guide.route.seconds[round(guide.at)], self.rows[50]["t"], delta=1.5)
+        self.assertAlmostEqual(guide.route.seconds[round(guide.at)], self.rows[60]["t"], delta=1.5)
+
+    def test_carried_off_the_way_he_stays_lost(self):
+        for seed in range(2, 8):
+            for room, heading in ((Room(seed=seed), 0), (self.room, 60 + 20 * seed)):       # another room, or facing away from the way
+                bob, guide = Robot(self.room), self.guide()
+                for n in range(5):
+                    guide.see(bob.picture(), n * 0.2)
+                self.assertEqual(guide.trouble, "")
+                bob = Robot(room, *self.went[3 * seed], heading=heading)
+                for n in range(5, 25):
+                    guide.see(bob.picture(), n * 0.2)
+                    if n > 10:
+                        self.assertEqual((guide.trouble, guide.steer(0.6)), ("lost", (0.0, 0.0)), (seed, heading))
+
+    def test_a_detailed_picture_is_known_from_a_little_further_on(self):
+        """Bob's real pictures are larger and full of fine detail. On 2026-12-31 he only knew a place from the very same spot."""
+        eye = Eye(FOV)
+
+        def scene(seed, size=1.0, aside=0.0):
+            rng = np.random.default_rng(seed)
+            look = sum(cv2.resize(rng.normal(0, 1, (360 // s + 2, 640 // s + 2)).astype(np.float32), (640, 360), interpolation=cv2.INTER_CUBIC) * 22
+                       for s in (3, 5, 40))
+            move = cv2.getRotationMatrix2D((320, 180), 0, size)
+            move[0, 2] += aside
+            look = cv2.warpAffine(np.clip(128 + look, 0, 255).astype(np.uint8), move, (640, 360), borderMode=cv2.BORDER_REFLECT)
+            return cv2.imencode(".jpg", look, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+        for seed in range(4):
+            there = eye.see(scene(seed))
+            for size in (0.9, 0.95, 1.0, 1.05, 1.12):
+                _, alike, _ = eye.find(eye.see(scene(seed, size, 20), sizes=True), [there])
+                self.assertGreater(alike[0], Retracer.FOUND, (seed, size))
+            _, alike, _ = eye.find(eye.see(scene(seed + 50), sizes=True), [there])
+            self.assertLess(alike[0], Retracer.SURE - 0.05)
+
+    def test_a_long_route_is_searched_just_as_well(self):
+        others = [self.eye.see(Room(seed=9).picture(0, z, 0)) for z in range(0, 200, 2)]
+        view = self.eye.see(self.room.picture(*self.went[20], 0), sizes=True)
+        off, alike, fits = self.eye.find(view, others + self.route.views)
+        short = self.eye.find(view, self.route.views)
+        self.assertEqual(len(fits), len(others) + len(self.route))
+        self.assertEqual(int(np.argmax(alike)), len(others) + int(np.argmax(short[1])))
+        self.assertAlmostEqual(alike.max(), short[1].max(), places=5)
 
     def test_one_bad_picture_is_no_reason_to_stop(self):
         bob, guide = Robot(self.room), self.guide()

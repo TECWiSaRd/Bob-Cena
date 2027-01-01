@@ -16,7 +16,7 @@ log = logging.getLogger("bob.routecheck")
 
 BASE = Path(__file__).resolve().parent
 FILE = "check.json"
-VERSION = 1                # goes up when driver/check.py judges differently, so old answers are looked at again
+VERSION = 4                # goes up when driver/check.py judges differently, so old answers are looked at again
 LONGEST_S = 900.0
 VERDICTS = ("good", "watch", "again")
 

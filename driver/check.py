@@ -6,6 +6,7 @@ stretch can be driven again before he is allowed to go along it (manual 37).
 It can only find what is wrong with the recording. It knows nothing about what has changed in the room since, or about low things in his way."""
 from __future__ import annotations
 
+from collections import deque
 from pathlib import Path
 
 from . import retrace, route as routes
@@ -15,6 +16,7 @@ FEW = 0.2                  # less detail than this is not much to go by (retrace
 JUMPED = 0.4               # two pictures in a row less alike than this: the view changed all at once
 SPUN = 20.0                # degrees turned on the spot before it matters
 TWIN, APART = 0.5, 8       # another place, this many route pictures away, that looks this much like the start
+QUICK_S = 0.6                # seconds: pictures this far apart must still be alike enough for him to keep his place (retrace.Retracer.SURE)
 GLIMPSE = 0.6              # seconds: he goes on when there is nothing to see for less than this (retrace.DOUBT_S)
 JOIN_S = 1.0               # faults of the same kind closer together than this are one
 
@@ -24,6 +26,8 @@ FAULTS = {
     "bare": (True, "there is only a bare wall or floor to see", "keep something in his view there (furniture, a picture, a doorway), or go another way"),
     "plain": (False, "there isn't much to see", "a light, or something with a pattern on it, would help"),
     "jump": (True, "the view changed all at once", "drive more slowly and gently there; or something got in front of the camera"),
+    "quick": (False, "what he sees changes quickly, so he has to be close to the same spot to know this place",
+              "if he gets lost there, drive more slowly and keep further away from walls and furniture"),
     "spin": (True, "he turned on the spot, and by himself he only makes gentle turns", "take this corner in a wide, gentle bend"),
     "back": (False, "he backed up a little, and by himself he only goes forward", "go straight through without backing up if he stops there"),
     "far back": (True, "he backed up a long way, and by himself he only goes forward", "go straight through without backing up"),
@@ -36,13 +40,13 @@ FAULTS = {
 def _tidy(faults: list[tuple[str, float, float]], start_is_plain: bool) -> list[tuple[str, float, float]]:
     """One line for one cause."""
     near = lambda s, kinds: [o for o in faults if o[0] in kinds and o is not s and o[1] - 2 * JOIN_S <= s[2] and s[1] <= o[2] + 2 * JOIN_S]
-    faults = [s for s in faults if s[0] not in ("dark", "bare") or s[2] - s[1] >= GLIMPSE]
+    faults = [s for s in faults if s[0] not in ("dark", "bare", "quick") or s[2] - s[1] >= GLIMPSE]
     out: list[tuple[str, float, float]] = []
     for s in faults:
         kind, a, b = s
         if kind == "back" and near(s, ("jump",)):                             # so far back that the pictures don't join up any more
             kind = "far back"
-        if (kind == "jump" and near(s, ("back", "spin", "dark", "bare")) or kind == "plain" and near(s, ("dark", "bare"))
+        if (kind == "jump" and near(s, ("back", "spin", "dark", "bare")) or kind == "quick" and near(s, ("jump", "back", "spin", "dark", "bare", "plain")) or kind == "plain" and near(s, ("dark", "bare"))
                 or kind == "twin" and (start_is_plain or near(s, ("back", "dark", "bare")))):
             continue
         last = next((o for o in reversed(out) if o[0] == kind), None)
@@ -122,6 +126,19 @@ def check(folder: Path, fov: float, least: float) -> dict:
         guide.see((folder / r["file"]).read_bytes(), clock, r["left"], r["right"])
         if guide.trouble in ("lost", "blocked") and clock > 1.5:              # (at first he is still finding his place)
             stops.append(when[i])
+
+    # would he still know these places from a few centimetres further on? (Compared with itself, any drive looks perfect.)
+    earlier: deque = deque()
+    for i, r in enumerate(rows):
+        view = eye.see((folder / r["file"]).read_bytes(), sizes=True)
+        if view is None:
+            continue
+        while len(earlier) > 1 and when[i] - earlier[1][0] >= QUICK_S - 0.01:
+            earlier.popleft()
+        if earlier and QUICK_S - 0.01 <= when[i] - earlier[0][0] < 2 * QUICK_S and eye.find(view, [earlier[0][1]])[1][0] < retrace.Retracer.SURE:
+            marks.append((when[i], "quick"))
+        view.sizes = []
+        earlier.append((when[i], view))
     faults = _tidy(_stretches(marks, when[-1]), route.views[0].detail < FEW)
     faults += [s for s in _stretches([(t, "stop") for t in stops], when[-1])   # (only where nothing above explains it)
                if s[2] - s[1] >= 0.4 and not any(FAULTS[k][0] and a - 2 <= s[2] and s[1] <= b + 2 for k, a, b in faults)]

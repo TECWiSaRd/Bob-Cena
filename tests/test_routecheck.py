@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parent.parent
@@ -62,6 +63,13 @@ class WhatItFinds(unittest.TestCase):
         self.assertGreater(found["faults"][-1]["from"], 5)
         self.assertEqual(found["faults"][-1]["to"], found["of"])
         self.assertRegex(checking.words(found), r"places \d+ to \d+ \(\d+ s in\): there is only a bare wall")
+
+    def test_going_so_fast_that_he_would_only_know_the_very_same_spot(self):
+        # (The made-up room has none of the fine detail of a real one, so here he must know a place from further away.)
+        with mock.patch("pretend_room.FAST", 36.0), mock.patch.object(checking, "QUICK_S", 2.0):
+            found = self.check(seconds=6)
+        self.assertEqual((found["verdict"], self.kinds(found)), ("watch", ["quick"]))       # (the real Bob drove such a way to its end)
+        self.assertIn("changes quickly", checking.words(found))
 
     def test_turning_on_the_spot(self):
         late = lambda t: 10 * math.sin(t / 2.2) + (-88 if t > 5 else 0)

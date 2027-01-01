@@ -16,6 +16,7 @@ import logging
 import math
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -58,6 +59,8 @@ class SelfDrive:
         self._listed, self._listed_at = [], float("-inf")
         self._presses: dict[str, Press] = {}     # the newest press of each device: one that is over stays over
         self._holder = ""                        # the device whose press counts
+        self._trail: deque[str] = deque(maxlen=60)      # how he steered in this press, for the log
+        self._noted = None                       # when the picture was taken that was written there last
         self.stopped = ""                        # why he last stopped by himself
         self.memory = Memory(self, picture, wheels, fov, clock) if picture and wheels else None
 
@@ -233,8 +236,16 @@ class SelfDrive:
             elif begins:
                 self._end("somebody else pressed the button")
                 self._holder, self.stopped = who, ""
+                self._trail.clear()
                 self._tell("started", by=by, at=s["at"], of=s["of"])
-            return (None, why) if why else (s["steer"](cap), "")
+            if why:
+                return None, why
+            speeds = s["steer"](cap)
+            if s["taken"] != self._noted:                                     # numbers only, never pictures: to see afterwards why he went where he went
+                self._noted = s["taken"]
+                self._trail.append("%s:%.2f off%+.0f beside%+.0f grip%s pull%s L%.2f R%.2f" % (
+                    s["at"], s.get("alike", 0), s.get("off", 0), s.get("beside", 0), s.get("grip", "?"), s.get("pull", "?"), *speeds))
+            return speeds, ""
 
     def _cannot(self, s: dict | None) -> str:
         if not self.on:
@@ -271,8 +282,12 @@ class SelfDrive:
         p.over = why
         if himself:
             self.stopped = why
-        s = self._last or {}
+        s, trail = self._last or {}, list(self._trail)
+        self._trail.clear()
         self._tell("stopped", why=why, at=s.get("at", 0), of=s.get("of", 0))
+        if trail:
+            last = "%s:%.2f off%+.0f" % (s.get("at", 0), s.get("alike", 0), s.get("off", 0))
+            threading.Thread(target=log.info, args=("SELF-DRIVE steered (place:alike): %s | then %s", "; ".join(trail), last), daemon=True).start()
         return True
 
     def _tell(self, what: str, **kw) -> None:
@@ -379,8 +394,9 @@ class Memory:
         if self.guide is None or name != self._name:
             self.sd.remember(name, None, "he is learning the route")
             eye = retrace.Eye(self.fov)
-            self._floor = self._floor or retrace.Floor()
-            self.guide = retrace.Retracer(eye, retrace.Route.read(eye, folder, rows, least), retrace.Wheels(least, cap), self._floor)
+            route = retrace.Route.read(eye, folder, rows, least)
+            self._floor = self._floor or retrace.Floor(route.floor)
+            self.guide = retrace.Retracer(eye, route, retrace.Wheels(least, cap), self._floor)
             self._name = name
             return True
         guide, taken, began = self.guide, self._clock(), time.perf_counter()     # (the time from before the picture: never younger than it looks)
@@ -390,13 +406,13 @@ class Memory:
         elif jpeg is not self._seen:
             self._seen, guide.wheels = jpeg, retrace.Wheels(least, cap)
             if guide.see(jpeg, taken, left, right):
-                pace = min(1.0, max(0.2, self.sd.cfg.pace))
+                pace = guide.pace(self.sd.cfg.pace)
                 difference, why = guide.difference(pace), guide.trouble
                 left, right = (0.0, 0.0) if why else guide.wheels.steer(pace, difference)
                 self.sd.remember(name, {
                     "left": round(float(left), 3), "right": round(float(right), 3), "at": round(float(guide.at)), "of": len(guide.route) - 1,
                     "arrived": why == "end", "why": why, "alike": round(float(guide.alike), 2), "off": round(float(guide.off), 1),
-                    "beside": round(float(guide.beside), 1), "ms": round(1000 * (time.perf_counter() - began)), "taken": taken,
+                    "beside": round(float(guide.beside), 1), "grip": round(float(guide.floor.grip)), "pull": round(float(guide.floor.pull), 1), "ms": round(1000 * (time.perf_counter() - began)), "taken": taken,
                     "steer": lambda cap: tuple(map(float, retrace.Wheels(least, cap).steer(pace, difference)))})
         return True
 

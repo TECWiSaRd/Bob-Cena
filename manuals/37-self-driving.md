@@ -13,7 +13,7 @@ Three things can find the way, and you can switch between them in the app at any
 | What it is | Bob himself, comparing what he sees with the pictures of your drive | an AI model on another computer | a bigger one |
 | Can it drive him? | yes, while you hold the button | no, it only suggests | no, it only suggests |
 | Needs another computer | no | yes | yes |
-| Time for one picture | about 30 ms on Bob's Pi 4 | about 14 ms on a ThinkCentre M720q | about 64 ms there |
+| Time for one picture | about 25 ms on Bob's Pi 4 | about 14 ms on a ThinkCentre M720q | about 64 ms there |
 
 Memory is the one to use. In a simulation made from one of Bob's own recordings, GNM and ViNT steered too weakly and usually left the way within 20
 seconds, and Memory followed it to the end. They are still there to compare with.
@@ -39,7 +39,7 @@ enabled = true
 steer = true       # leave this out to see suggestions only
 ```
 
-`steer` can only be changed in that file, not from the app. How fast he goes is `pace`: 0.6 of the speed cap, unless you change it (0.2 to 1).
+`steer` can only be changed in that file, not from the app. How fast he goes is `pace`: 0.6 of the speed cap, unless you change it (0.2 to 1). He never goes faster than you did when you recorded the way.
 
 ## The first time, step by step
 
@@ -82,10 +82,11 @@ What he looks for:
 - **Turning on the spot.** He can only make gentle turns by himself, so take corners in a wide bend.
 - **Backing up.** By himself he only goes forward.
 - **The view changing all at once**, because of a fast turn or something in front of the camera.
+- **A view that changes too quickly**, because of fast driving or things very close to the camera. He then has to be close to the same spot to know those places. This is only a caution.
 - **A start that looks like another place** on the way.
 
 He can only judge the recording. "Good" doesn't mean the floor is clear, and it says nothing about what has changed in the room since. The limits were
-set with made-up rooms and two real drives, so trust your own eyes first.
+set with made-up rooms and a few real drives, so trust your own eyes first.
 
 ## When he stops by himself
 
@@ -94,7 +95,7 @@ The app says why, and a phone buzzes. That press is over then: **he never sets o
 | What it says | What to do |
 |---|---|
 | he can't see enough here to know where he is | switch a light on. If it is a bare wall, put something in his view and record the way again |
-| he doesn't recognise this place | put him back on the way, facing along it. If it keeps happening there, the light or the furniture has changed: record the way again |
+| he doesn't recognise this place | put him back on the way, facing along it. A few centimetres or a few degrees off is fine. If it keeps happening there, the light or the furniture has changed: record the way again |
 | something ahead looks different from the drive he remembers | look what it is. Move it, or drive him past it by hand. If it is there to stay, record the way again |
 | the wheels are on but he isn't getting anywhere | he is stuck on something, or the battery is low |
 | this is the end of the route | he is there |
