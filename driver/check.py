@@ -69,11 +69,11 @@ def _stretches(marks: list[tuple[float, str]], end: float) -> list[tuple[str, fl
     return sorted(((k, a, min(b, end)) for k, a, b in out), key=lambda s: s[1])
 
 
-def check(folder: Path, fov: float, least: float) -> dict:
-    """What is wrong with this drive as a route. ValueError if it can't be one at all."""
+def check(folder: Path, fov: float, least: float, tag_cm: float = 0.0) -> dict:
+    """What is wrong with this drive as a route. `tag_cm`: the size of its route tags (marks.py), 0 = none. ValueError if it can't be one at all."""
     if retrace.np is None:
         raise ValueError("this needs OpenCV, which isn't installed (./install.sh)")
-    np, eye, everything = retrace.np, retrace.Eye(fov), routes.usable(folder)
+    np, eye, everything = retrace.np, retrace.Eye(fov, tag_cm), routes.usable(folder)
     rows = routes.forward(everything)
     if len(routes.pick(rows)) < 3:
         raise ValueError("that drive is too short for a route: a few seconds of driving forward are needed")
@@ -128,7 +128,7 @@ def check(folder: Path, fov: float, least: float) -> dict:
             stops.append(when[i])
 
     # would he still know these places from a few centimetres further on? (Compared with itself, any drive looks perfect.)
-    earlier: deque = deque()
+    earlier, eye = deque(), retrace.Eye(fov)
     for i, r in enumerate(rows):
         view = eye.see((folder / r["file"]).read_bytes(), sizes=True)
         if view is None:
@@ -144,7 +144,8 @@ def check(folder: Path, fov: float, least: float) -> dict:
                if s[2] - s[1] >= 0.4 and not any(FAULTS[k][0] and a - 2 <= s[2] and s[1] <= b + 2 for k, a, b in faults)]
     spot = lambda t: int(np.argmin(np.abs(route.seconds - t)))
     found = [{"kind": k, "bad": FAULTS[k][0], "at": round(a, 1), "for": round(b - a, 1), "from": spot(a), "to": spot(b)} for k, a, b in sorted(faults, key=lambda s: s[1])]
-    return {"verdict": "again" if any(f["bad"] for f in found) else "watch" if found else "good",
+    seen = [set(v.marks) for v in route.views]
+    return {"marks": sorted(set().union(*seen)), "marked": sum(map(bool, seen)), "verdict": "again" if any(f["bad"] for f in found) else "watch" if found else "good",
             "seconds": round(when[-1]), "of": n - 1, "faults": found}
 
 
@@ -157,4 +158,6 @@ def words(result: dict) -> str:
         _, wrong, todo = FAULTS[f["kind"]]
         where = f"place {f['from']}" if f["from"] == f["to"] else f"places {f['from']} to {f['to']}"
         lines.append(f"  {where} ({f['at']:.0f} s in): {wrong}. {todo[0].upper()}{todo[1:]}")
+    if result.get("marks"):
+        lines.append(f"  route tags: {', '.join(map(str, result['marks']))}, in view at {result['marked']} of {result['of'] + 1} places")
     return "\n".join(lines)

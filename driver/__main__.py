@@ -28,6 +28,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("drive", type=Path)
     p.add_argument("--fov", type=float, help="how many degrees Bob's camera sees from left to right (else the recording's notes)")
     p.add_argument("--least", type=float, help="his lowest motor power, dc_min_duty (else the recording's notes)")
+    p.add_argument("--tag-cm", type=float, default=15.0, help="the size of the route tags, if there are any (15; 0 = don't look for them)")
     p.add_argument("--json", action="store_true", help="the answer for a program (Bob uses it)")
     a = ap.parse_args(argv)
     if a.what == "check":
@@ -36,7 +37,7 @@ def main(argv: list[str] | None = None) -> int:
             retrace.cv2.setNumThreads(1)          # (on Bob it has to leave room for everything else)
         try:
             known = route.notes(a.drive)
-            found = check.check(a.drive, a.fov or known.get("fov_deg", route.FOV), known.get("least_power", route.LEAST) if a.least is None else a.least)
+            found = check.check(a.drive, a.fov or known.get("fov_deg", route.FOV), known.get("least_power", route.LEAST) if a.least is None else a.least, a.tag_cm)
         except (OSError, ValueError) as e:
             print(e, file=sys.stderr)
             return 1

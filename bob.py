@@ -293,7 +293,7 @@ class Controller:
             self.selfdrive = SelfDrive(cfg.selfdrive, BASE / "recordings", wheels=self._wheels_now, fov=cfg.camera.fov_deg,
                                        picture=lambda: self.stream.hub.get() if self.stream else self.camera.capture_jpeg(),
                                        on_event=lambda **kw: self.timeline.record("self_drive", **kw),
-                                       checker=RouteChecker(BASE / "recordings", cfg.camera.fov_deg, least=lambda: self._wheels_now()[2]))
+                                       checker=RouteChecker(BASE / "recordings", cfg.camera.fov_deg, least=lambda: self._wheels_now()[2], tag_cm=cfg.selfdrive.tag_cm))
         if cfg.record.enabled:
             self.recorder = DriveRecorder(cfg.record, BASE / "recordings", self.drive,
                                           picture=lambda: self.stream.hub.get() if self.stream else self.camera.capture_jpeg(),

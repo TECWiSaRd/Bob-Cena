@@ -16,13 +16,14 @@ log = logging.getLogger("bob.routecheck")
 
 BASE = Path(__file__).resolve().parent
 FILE = "check.json"
-VERSION = 4                # goes up when driver/check.py judges differently, so old answers are looked at again
+VERSION = 5                # goes up when driver/check.py judges differently, so old answers are looked at again
 LONGEST_S = 900.0
 VERDICTS = ("good", "watch", "again")
 
 
 class RouteChecker:
-    def __init__(self, recordings: Path, fov: float, least=lambda: 0.45, on_done=lambda name, result: None, command=None):
+    def __init__(self, recordings: Path, fov: float, least=lambda: 0.45, on_done=lambda name, result: None, command=None, tag_cm: float = 0.0):
+        self.tag_cm = tag_cm                     # the size of the route tags (driver/marks.py)
         self.recordings, self.fov, self._least, self._on_done = Path(recordings), fov, least, on_done
         self._command = command or [sys.executable, "-m", "driver", "check"]
         self._lock = threading.Lock()
@@ -62,7 +63,7 @@ class RouteChecker:
             self._looked[name] = time.monotonic()
         try:
             kept = json.loads((self.recordings / name / FILE).read_text())
-            if kept["version"] != VERSION or kept["fov"] != self.fov or kept["verdict"] not in VERDICTS:
+            if kept["version"] != VERSION or kept["fov"] != self.fov or kept["tag_cm"] != self.tag_cm or kept["verdict"] not in VERDICTS:
                 return None
             found = {"verdict": kept["verdict"], "text": str(kept["text"])}
         except (OSError, ValueError, KeyError, TypeError):
@@ -120,7 +121,7 @@ class RouteChecker:
             with self._lock:
                 if self._closed:
                     return {"verdict": "failed", "text": "stopped"}
-                self._child = subprocess.Popen(["nice", "-n", "15", *self._command, str(folder), "--fov", str(self.fov), "--least", str(self._least()), "--json"],
+                self._child = subprocess.Popen(["nice", "-n", "15", *self._command, str(folder), "--fov", str(self.fov), "--least", str(self._least()), "--tag-cm", str(self.tag_cm), "--json"],
                                                cwd=BASE, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
                 out, err = self._child.communicate(timeout=LONGEST_S)
@@ -141,7 +142,7 @@ class RouteChecker:
         try:                                     # (the recording may have been deleted meanwhile)
             part = folder / (FILE + ".part")
             with open(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                json.dump({"version": VERSION, "fov": self.fov, **said}, f, indent=1)
+                json.dump({"version": VERSION, "fov": self.fov, "tag_cm": self.tag_cm, **said}, f, indent=1)
             os.replace(part, folder / FILE)
         except OSError as e:
             log.info("Couldn't keep the route check of %s: %s", name, e)

@@ -1,7 +1,7 @@
 # Manual 37: Self-driving
 
-> **Status:** an experiment, and off until you switch it on. It was tested in simulation and with pretend wheels only: **Bob has not driven himself on a
-> real floor yet.** For the first drives, stand right next to him.
+> **Status:** an experiment, and off until you switch it on. On 2026-12-31 the real Bob drove himself along a recorded way of 9 seconds on carpet, once.
+> Everything else here was tested in simulation only, route tags too. Stand right next to him.
 
 Drive Bob along a way once while he records it. After that he can look through his camera and work out how to go the same way again. The app shows
 what he would do. If you allow it, he also does it, **for as long as you hold a button**.
@@ -13,7 +13,7 @@ Three things can find the way, and you can switch between them in the app at any
 | What it is | Bob himself, comparing what he sees with the pictures of your drive | an AI model on another computer | a bigger one |
 | Can it drive him? | yes, while you hold the button | no, it only suggests | no, it only suggests |
 | Needs another computer | no | yes | yes |
-| Time for one picture | about 25 ms on Bob's Pi 4 | about 14 ms on a ThinkCentre M720q | about 64 ms there |
+| Time for one picture | about 65 ms on Bob's Pi 4 (12 of them for the tags) | about 14 ms on a ThinkCentre M720q | about 64 ms there |
 
 Memory is the one to use. In a simulation made from one of Bob's own recordings, GNM and ViNT steered too weakly and usually left the way within 20
 seconds, and Memory followed it to the end. They are still there to compare with.
@@ -78,6 +78,34 @@ That takes him a few seconds for each; the app then says "He knows this way from
 - Much further to the side than 3 inches is no use: he can't tell well enough how far beside the line that was, so he leaves it out.
 - In simulation, starting 5 inches beside the line, he reached the end 31 times of 36 with three drives, and 25 times of 36 with one.
 - `extra_drives` in `[selfdrive]` is how many he may use (4; 0 = only the route itself).
+
+## Route tags: printed signs that say where he is
+
+From pictures alone he can hardly tell how far beside the line he is. A printed square of a known size tells him to within about an inch. You don't have to
+measure where you put them: the drive you record sees them too. **They only have to stay where they are.**
+
+1. **Print three or four**, on Letter paper, at 100% ("actual size", not "fit to page"). On Bob, in his folder:
+
+   ```bash
+   .venv/bin/python tag_tools.py route 100 101 102 103
+   ```
+
+   The sheets are in the folder `tags`. The black square is 15 cm (5.9 inches) wide. Use each number only once in the house. Room tags (manual 19) are
+   something else: they have numbers below 100.
+2. **Put them up along the way**, flat, the whole white sheet, with the middle about as high as his camera:
+   - so that they face him as he comes, on the front of furniture or on a wall ahead of him. A wall he drives along shows him a tag only from the side
+   - about 1 to 2 feet to the side of the line, never in his way
+   - one about every 2 feet, and one he can see from the start, about 3 feet ahead. He can read them from about 2 to 5 feet away, and while he turns
+     quickly only from about 3
+3. **Then record the way**, or record it again. A drive from before the tags went up doesn't know them.
+4. The route check names the tags it saw: "route tags: 100, 101, 102, in view at 12 of 17 places".
+
+- **If a tag is moved** by a foot or so, he usually notices, leaves it out, and the app says which one. One that was moved by 6 inches or less can lead him
+  just as far beside the line before he stops. So if one falls down or you move the furniture it is on, record the way again.
+- They help him find his place. They don't replace your eyes: he looks for things in his way as before.
+- Printed at another size? Put the width of the black square in `config.local.toml`: `tag_cm = 12` under `[selfdrive]`. 0 = he doesn't look for tags.
+- In simulation, in eight made-up rooms with tags about every 2 feet: starting 5 inches beside the line, he reached the end 15 times of 16 with tags, and
+  8 times of 16 without.
 
 ## Is it a good route?
 

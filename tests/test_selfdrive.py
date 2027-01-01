@@ -768,6 +768,31 @@ class InTheMadeUpRoom(Case):
             sd = learn(extra_drives=0)
             self.assertEqual((sd.drives, sd.memory.guide.route.more), (1, []))
 
+    def test_route_tags_are_named_and_a_moved_one_is_said_once(self):
+        room = Room(2, wide=640, tags=[(101, -40, 95, 15), (102, 45, 150, 15)])
+        room.furniture = []
+        with tempfile.TemporaryDirectory() as tmp:
+            drive_by_hand(room, Path(tmp), ROUTE)
+            bob = Robot(room)
+            sd = SelfDrive(config.SelfDriveConfig(enabled=True, extra_drives=0), Path(tmp), picture=bob.picture, wheels=lambda: (0.0, 0.0, LEAST, 0.8), fov=FOV)
+            sd.memory.begin = lambda: None
+            sd.set_route(ROUTE)
+            sd.start()
+
+            def look(times):
+                for _ in range(times):
+                    sd.memory.step()
+                return sd.status()["suggestion"]
+            self.assertEqual((s := look(6))["marks"], [101, 102])
+            self.assertEqual(s["moved"], [])
+            bob.room = Room(2, wide=640, tags=[(101, -40, 95, 15), (102, 15, 150, 15)])
+            bob.room.furniture = []
+            with self.assertLogs("bob.selfdrive", "INFO") as logs:
+                s = look(8)
+            self.assertEqual((s["marks"], s["moved"]), ([101], [102]))
+            self.assertEqual(sum("tag 102 isn't where" in line for line in logs.output), 1)
+            json.dumps(sd.status())
+
     def test_he_doesnt_learn_while_somebody_lets_him_drive(self):
         with tempfile.TemporaryDirectory() as tmp:
             for name in (ROUTE, "2026-12-20_110000"):

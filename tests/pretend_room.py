@@ -28,8 +28,9 @@ def _pattern(rng, h: int, w: int) -> np.ndarray:
 
 
 class Room:
-    def __init__(self, seed: int = 1, plain: tuple[float, float] | None = None):
-        """`plain`: between these two distances from the start there is nothing to see, only bare walls and an even floor."""
+    def __init__(self, seed: int = 1, plain: tuple[float, float] | None = None, wide: int = WIDTH, tags=()):
+        """`wide`: how many pixels wide his pictures are (tags need 640). `tags`: [(number, x, z, cm)], printed tags that stand facing him, the middle
+        as high as the camera. `plain`: between these two distances from the start there is nothing to see, only bare walls and an even floor."""
         rng = np.random.default_rng(seed)
         self.sides = [_pattern(rng, 250, 520) for _ in range(4)]
         self.floor = _pattern(rng, 520, 260) * 0.35 + 90                      # (floors are duller than walls)
@@ -44,8 +45,12 @@ class Room:
             self.floor[a:b] = 100
             self.furniture = [f for f in self.furniture if not plain[0] - 10 < f[1] < plain[1] + 10]
         self.thing = None                                                     # something that wasn't there: (x, z, width, height, shade)
-        f = (WIDTH / 2) / math.tan(math.radians(FOV / 2))
-        self._right, self._down = np.meshgrid((np.arange(WIDTH) - (WIDTH - 1) / 2) / f, (np.arange(HEIGHT) - (HEIGHT - 1) / 2) / f)
+        self.tags = []
+        for number, x, z, cm in tags:
+            black = cv2.aruco.generateImageMarker(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11), number, 80)
+            self.tags.append((x, z, cm * 1.4, cv2.copyMakeBorder(black, 16, 16, 16, 16, cv2.BORDER_CONSTANT, value=235)))      # (with its white margin)
+        high, f = wide * HEIGHT // WIDTH, (wide / 2) / math.tan(math.radians(FOV / 2))
+        self._right, self._down = np.meshgrid((np.arange(wide) - (wide - 1) / 2) / f, (np.arange(high) - (high - 1) / 2) / f)
 
     def look(self, x: float, z: float, heading: float, light: float = 1.0) -> np.ndarray:
         a = math.radians(heading)
@@ -69,6 +74,12 @@ class Room:
                 high = HIGH - t * self._down
                 hit = (t > 0) & (t < far) & (np.abs(x + t * dx - tx) < wide / 2) & (high > 0) & (high < tall)
                 far[hit], shade[hit] = t[hit], grey
+            for tx, tz, side, picture in self.tags:
+                t = (tz - z) / dz
+                across, down = (x + t * dx - tx) / side + 0.5, t * self._down / side + 0.5
+                hit = (t > 0) & (t < far) & (across >= 0) & (across < 1) & (down >= 0) & (down < 1)
+                far[hit] = t[hit]
+                shade[hit] = picture[(down[hit] * 112).astype(int), (across[hit] * 112).astype(int)]
         return np.clip(shade * light, 0, 255).astype(np.uint8)
 
     def picture(self, x: float, z: float, heading: float, light: float = 1.0) -> bytes:

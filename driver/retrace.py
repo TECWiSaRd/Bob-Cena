@@ -13,6 +13,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import marks as tags
+
 try:
     import cv2
     import numpy as np
@@ -40,13 +42,16 @@ class View:
     sums: dict                               # for each band of rows: the strength of its columns, added up from the left
     detail: float = 1.0                      # how much there is to see in it: 0.2 to 0.5 in an ordinary room, about 0.1 before a bare wall
     light: float = 128.0                     # how bright it is: 0 to 255
+    marks: dict = field(default_factory=dict)      # the printed tags in it (marks.py): number -> where
     sizes: "list[View]" = field(default_factory=list)      # the same picture at the other SIZES (only of what he sees now, not of a route)
 
 
 class Eye:
     """Makes Views of camera pictures. `fov` is how many degrees wide the camera sees."""
 
-    def __init__(self, fov: float):
+    def __init__(self, fov: float, tag_cm: float = 0.0):
+        """`tag_cm`: the size of the printed tags beside the route; 0 = doesn't look for any."""
+        self.finder = tags.Finder(fov, tag_cm) if tag_cm > 0 else None
         self.fov, self.columns = fov, int(fov / STEP) // 2 * 2
         self._maps, self._shape = None, None
         most = int(min(WIDEST / STEP, self.columns * 0.6))
@@ -81,6 +86,8 @@ class Eye:
             sums = {band.start * 100 + band.stop: np.concatenate([[0.0], np.cumsum(strength[band].sum(0), dtype=np.float64)]) for band in (PLACE, FAR, NEAR)}
             views.append(View(v, np.fft.rfft(v, 2 * self.columns, axis=1).astype(np.complex64), sums, detail, float(gray.mean())))
         views[0].sizes = views[1:]
+        if self.finder is not None:
+            views[0].marks = self.finder.see(jpeg)
         return views[0]
 
     def _even(self, gray, size: int):
@@ -193,7 +200,7 @@ class Route:
             known += 1
             if since >= every - 1e-6 and guide.gauged >= Route.GAUGED:        # (taken for the line itself, a drive beside it would lead him past it)
                 view, since = guide._past[-1][1], 0.0
-                out.append(Seen(View(view.flat, view.waves, view.sums, view.detail, view.light), guide.at, self.facing(guide.at) + guide.off, guide.beside))
+                out.append(Seen(View(view.flat, view.waves, view.sums, view.detail, view.light, view.marks), guide.at, self.facing(guide.at) + guide.off, guide.beside))
         long = bool(out) and max(s.place for s in out) - min(s.place for s in out) >= 0.5 * (len(self) - 1)
         return out if long and known >= 0.6 * count else []
 
@@ -340,6 +347,11 @@ class Retracer:
     FASTEST = 35.0                                                            # never asks for a quicker turn than this (degrees a second)
     PER_CM, HOME, SLANT = 0.32, 1.6, 14.0                                     # near things slide this many degrees more for each cm beside the line; he
     NEW, ASIDE = 0.10, 7.0                                                    # heads back to it at HOME degrees for each cm, SLANT at the most
+    TAG, TAG_CM = 0.2, 15.0                                                   # a tag where it should be counts this much toward knowing the place, and less
+    # when it says he is this many cm further on or back
+    ASTRAY = (4.0, 55.0)                                                      # the more alike a place looks, the nearer he is to it (12 cm beside it: about
+    # 0.54, 18 cm: 0.41). A tag that says he is further from it than these, the second for a place nothing like it, was moved
+    CLOSE = 0.65                                                              # a place this much alike is no more than about 10 cm away
     STILL, STUCK_S = 0.975, 1.5                                               # pictures this alike for this long, with the wheels on: he isn't moving
 
     def __init__(self, eye: Eye, route: Route, wheels: Wheels, floor: Floor | None = None):
@@ -351,6 +363,9 @@ class Retracer:
         self.blocked = self.stuck = self.bare = False
         self.gauged = 0.0                              # how well `beside` is measured: 1 = in each of the last pictures, 0 = it is only a guess
         self._turning = 0.0                            # how fast he is turning by now, as far as he knows (degrees a second)
+        self.seen: set[int] = set()                    # the tags in the last picture
+        self.moved: set[int] = set()                   # tags that no longer are where the recorded drive saw them: he leaves them out
+        self._odd_tags: dict[int, int] = {}
         self._strange = 0
         self._guesses: list[int] = []
         self._sure_at = float("-inf")
@@ -361,6 +376,7 @@ class Retracer:
         view = self.eye.see(jpeg, sizes=True)
         if view is None:
             return False
+        self.seen = set(view.marks)
         pl, pr = self.wheels.power(left), self.wheels.power(right)
         pushed = swung = self._turning = 0.0
         if self._past and 0.02 < (gap := now - self._past[-1][0]) < 1.0:
@@ -395,7 +411,9 @@ class Retracer:
                 return
             more = route.more
             places = np.array([*range(n), *(s.place for s in more)], float)
-            off, alike, _ = self.eye.find(view, [*route.views, *(s.view for s in more)])
+            every = [*route.views, *(s.view for s in more)]
+            off, alike, _ = self.eye.find(view, every)
+            alike, aside = self._with_tags(view, every, off, alike)
             best, early = int(np.argmax(alike)), int(np.argmax(np.where(places < n // 2, alike, -1.0)))
             if places[best] >= n - 4 and alike[early] > max(self.FOUND, alike[best] - 0.2):
                 best = early                                                  # a round trip, where both ends fit: he is at the beginning
@@ -405,13 +423,16 @@ class Retracer:
                 self.found, self.at, self._sure_at, self._guesses = True, float(places[best]), now, []
                 faced = route.heading[best] if best < n else more[best - n].heading
                 self.off, self.beside = float(faced + off[best]) - route.facing(self.at), 0.0 if best < n else more[best - n].beside
+                if aside[best] is not None:
+                    self.beside, self.gauged = self.beside + aside[best], 1.0
             return
         faces = lambda: route.facing(self.at)
         facing = self.off + faces() + swung
         i = min(n - 2, int(self.at))                                          # first go by the wheels: about how far they have taken him
         self.at = min(n - 1.0, self.at + pushed / max(0.2, route.power[i]) / max(0.05, route.seconds[i + 1] - route.seconds[i]))
         views, places, headings, others = route.around(self.at, self.BACK, self.ON)
-        off, alike, fits = self.eye.find(view, views)
+        off, looks, fits = self.eye.find(view, views)
+        alike, aside = self._with_tags(view, views, off, looks)
         best = int(np.argmax(alike - 0.01 * np.abs(places - self.at)))
         mine = sum(s is None for s in others)                                 # so many are the route's own
         self.alike = 0.0 if self.bare else float(alike[best])
@@ -429,16 +450,45 @@ class Retracer:
         self.off = facing - faces()
         own = int(np.argmax(alike[:mine] - 0.01 * np.abs(places[:mine] - self.at)))      # the line he follows is the route's own, so that one goes first
         if others[best] is None or alike[own] >= self.SURE:
-            self._beside(fits[own], views[own])
+            k, already = own, 0.0
         else:
-            self._beside(fits[best], views[best], others[best].beside)
+            k, already = best, others[best].beside
+        if aside[k] is not None:                                              # a tag knows it to a few cm, pictures alone hardly
+            self.beside += 0.5 * (already + aside[k] - self.beside)
+            self.gauged = 1.0
+        else:
+            self._beside(fits[k], views[k], already)
         here = int(places[best]) if others[best] is None else int(round(place))
         near = range(max(0, here - 1), min(n, here + 4))                      # what belongs here, only the route itself says: in another drive there may
         # have been a chair in his way, and he was driven around it
         new = self.eye.news(view, [route.views[k] for k in near], [facing - route.heading[k] for k in near])
-        odd = new > self.NEW and abs(self.beside) < self.ASIDE                # (from far beside the way, near things look new anyway)
+        close = abs(self.beside) < self.ASIDE or looks[best] >= self.CLOSE    # (from far beside the way, near things look new anyway; but a tag may be
+        odd = new > self.NEW and close                                        # wrong about that, and never must it make him blind)
         self._strange = min(self.AGREE, self._strange + 1) if odd else max(0, self._strange - 1)
         self.blocked = self._strange >= self.AGREE or (self.blocked and self._strange > 0)
+
+    def _with_tags(self, view: View, others: list[View], off, alike):
+        """How alike, now that the tags have been asked too: there is only one tag of each number, so one that is where it should be says that this is the
+        place. And for each of `others` the cm to the left of it, or None without a tag."""
+        alike, aside = np.array(alike, float), [None] * len(others)
+        if not view.marks:
+            return alike, aside
+        best, most = int(np.argmax(alike)), self.ASTRAY[0] + self.ASTRAY[1] * (1 - alike)
+        if alike[best] >= self.SURE:
+            for ident in view.marks.keys() & others[best].marks.keys():
+                left, on = tags.apart({ident: others[best].marks[ident]}, {ident: view.marks[ident]}, float(off[best]))
+                count = self._odd_tags[ident] = max(0, self._odd_tags.get(ident, 0) + (1 if math.hypot(left, on) > most[best] else -1))
+                if count >= self.AGREE:
+                    self.moved.add(ident)
+                    self._odd_tags[ident] = self.AGREE
+                elif not count:
+                    self.moved.discard(ident)                                 # (somebody put it back)
+        for k, other in enumerate(others):
+            found = tags.apart(other.marks, view.marks, float(off[k]), self.moved) if alike[k] > JUMP else None
+            if found is not None and abs(found[0]) <= most[k] and abs(found[1]) <= 3 * self.TAG_CM:
+                aside[k] = found[0]
+                alike[k] = min(1.0, alike[k] + self.TAG * math.exp(-(found[1] / self.TAG_CM) ** 2))
+        return alike, aside
 
     def _beside(self, view: View, there: View, already: float = 0.0) -> None:
         (far,), _ = self.eye.compare(view, [there], FAR)

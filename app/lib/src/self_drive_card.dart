@@ -227,6 +227,7 @@ class _Now extends StatelessWidget {
     final right = (now['right'] as num?)?.toDouble() ?? 0;
     final total = left + right;
     final turn = total == 0 ? 0.0 : (right - left) / total;
+    final moved = now['moved'] is List ? now['moved'] as List : const [];
     return Row(
       key: const Key('self-drive-now'),
       children: [
@@ -240,7 +241,8 @@ class _Now extends StatelessWidget {
         Expanded(
           child: Text(
             '${model ?? 'It'} says: ${now['words']}\n'
-            'Place ${now['at']} of ${now['of']} on the route',
+            'Place ${now['at']} of ${now['of']} on the route'
+            '${moved.isEmpty ? '' : '\nRoute tag ${moved.join(', ')} has been moved, so he leaves it out. Put it back, or record the way again.'}',
           ),
         ),
       ],

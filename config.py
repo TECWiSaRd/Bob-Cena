@@ -396,6 +396,7 @@ class SelfDriveConfig:
     pace: float = 0.6            # how fast then, as a part of the speed cap (0.2 to 1)
     expire_s: float = 0.8        # what was said counts for this long after its picture was taken
     extra_drives: int = 4        # memory also learns from this many other recordings of the same way, so he knows it from a little beside the line (0 = none)
+    tag_cm: float = 15.0         # the size of the printed route tags (numbers from 100 up): the side of the black square in cm. 0 = doesn't look for any
 
 
 @dataclass

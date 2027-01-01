@@ -111,6 +111,35 @@ void main() {
     }
   });
 
+  testWidgets('says which route tag has been moved', (t) async {
+    for (final moved in [
+      [102],
+      <int>[],
+      null,
+    ]) {
+      await start(
+        t,
+        letsHim({
+          'on': true,
+          'suggestion': {
+            'left': 0.3,
+            'right': 0.3,
+            'at': 3,
+            'of': 20,
+            'words': 'straight on',
+            'moved': moved,
+          },
+        }),
+      );
+      expect(find.textContaining('Place 3 of 20'), findsOneWidget);
+      expect(
+        find.textContaining('Route tag 102 has been moved'),
+        moved?.isNotEmpty ?? false ? findsOneWidget : findsNothing,
+      );
+      await t.pumpWidget(const SizedBox());
+    }
+  });
+
   testWidgets('one tap switches between GNM and ViNT, while it runs', (
     t,
   ) async {

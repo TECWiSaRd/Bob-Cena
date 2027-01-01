@@ -246,8 +246,9 @@ class SelfDrive:
             speeds = s["steer"](cap)
             if s["taken"] != self._noted:                                     # numbers only, never pictures: to see afterwards why he went where he went
                 self._noted = s["taken"]
-                self._trail.append("%s:%.2f off%+.0f beside%+.0f grip%s pull%s L%.2f R%.2f" % (
-                    s["at"], s.get("alike", 0), s.get("off", 0), s.get("beside", 0), s.get("grip", "?"), s.get("pull", "?"), *speeds))
+                self._trail.append("%s:%.2f off%+.0f beside%+.0f grip%s pull%s L%.2f R%.2f%s" % (
+                    s["at"], s.get("alike", 0), s.get("off", 0), s.get("beside", 0), s.get("grip", "?"), s.get("pull", "?"), *speeds,
+                    "".join(f" T{n}" for n in s.get("marks", ()))))
             return speeds, ""
 
     def _cannot(self, s: dict | None) -> str:
@@ -361,6 +362,7 @@ class Memory:
     def __init__(self, sd: SelfDrive, picture, wheels, fov: float, clock=time.monotonic):
         self.sd, self._picture, self._wheels, self.fov, self._clock = sd, picture, wheels, fov, clock
         self.guide, self._name, self._seen = None, "", None
+        self._told: set[int] = set()             # the moved route tags that are in the log already
         self._floor = None                       # what he has learned about how the floor turns him: good for any route
         self._wake, self._quit = threading.Event(), threading.Event()
         self._thread: threading.Thread | None = None
@@ -408,7 +410,7 @@ class Memory:
         left, right, least, cap = self._wheels()
         if self.guide is None or name != self._name:
             self.sd.remember(name, None, "he is learning the route")
-            eye = retrace.Eye(self.fov)
+            eye = retrace.Eye(self.fov, self.sd.cfg.tag_cm)
             route = retrace.Route.read(eye, folder, rows, least)
             self._floor = self._floor or retrace.Floor(route.floor)
             self.guide = retrace.Retracer(eye, route, retrace.Wheels(least, cap), self._floor)
@@ -426,10 +428,14 @@ class Memory:
                 pace = guide.pace(self.sd.cfg.pace)
                 difference, why = guide.difference(pace), guide.trouble
                 left, right = (0.0, 0.0) if why else guide.wheels.steer(pace, difference)
+                for tag in guide.moved - self._told:
+                    log.info("SELF-DRIVE route tag %d isn't where the recorded drive saw it, so he leaves it out", tag)
+                self._told = set(guide.moved)
                 self.sd.remember(name, {
                     "left": round(float(left), 3), "right": round(float(right), 3), "at": round(float(guide.at)), "of": len(guide.route) - 1,
                     "arrived": why == "end", "why": why, "alike": round(float(guide.alike), 2), "off": round(float(guide.off), 1),
-                    "beside": round(float(guide.beside), 1), "grip": round(float(guide.floor.grip)), "pull": round(float(guide.floor.pull), 1), "ms": round(1000 * (time.perf_counter() - began)), "taken": taken,
+                    "beside": round(float(guide.beside), 1), "grip": round(float(guide.floor.grip)), "pull": round(float(guide.floor.pull), 1),
+                    "marks": sorted(guide.seen - guide.moved), "moved": sorted(guide.moved), "ms": round(1000 * (time.perf_counter() - began)), "taken": taken,
                     "steer": lambda cap: tuple(map(float, retrace.Wheels(least, cap).steer(pace, difference)))})
         return True
 
@@ -437,7 +443,7 @@ class Memory:
         """Looks through his other recordings for drives along the same way, newest first: from those he knows the places from a little beside the line.
         Beside the real work, and not while somebody lets him drive: then every moment counts."""
         from driver import retrace
-        eye = retrace.Eye(self.fov)
+        eye = retrace.Eye(self.fov, self.sd.cfg.tag_cm)
         wanted = lambda: not self._quit.is_set() and self.guide is not None and self.guide.route is route
 
         def drive(folder, rows):

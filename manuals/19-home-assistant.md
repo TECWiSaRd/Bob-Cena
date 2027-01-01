@@ -139,6 +139,8 @@ each room. When Bob's camera sees it close up, he knows the room.
 cd ~/bob
 .venv/bin/python tag_tools.py make 1=Kitchen "2=Living Room" 3=Bedroom
 ```
+Give rooms numbers below 100: the ones from 100 up are route tags for self-driving ([manual 37](37-self-driving.md)).
+
 This writes `tags/tag-1-kitchen.png` and so on, one letter-size page each, and prints the line to paste into
 your config. Copy the PNGs to your computer (for example with `scp`) and print them at **100% / actual size**,
 not "fit to page". The default tag is 10 cm square; use `--cm 15` for a bigger one that works from further away.

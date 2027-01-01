@@ -282,6 +282,7 @@ See [manual 37](37-self-driving.md).
 | `pace` | 0.6 | how fast then, as a part of the speed cap (0.2 to 1) |
 | `expire_s` | 0.8 | what was said counts for this many seconds after its picture was taken |
 | `extra_drives` | 4 | `"memory"` also learns from this many other recordings of the same way, so he knows it from a little beside the line too (0 = none) |
+| `tag_cm` | 15.0 | the size of the printed route tags (manual 37): the width of the black square in cm. 0 = he doesn't look for any |
 
 ## `[index]`: search index
 
