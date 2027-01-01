@@ -147,11 +147,11 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: IndexedStack(
                   key: ValueKey(_person),
                   index: _tab!,
-                  children: const [
-                    DriveTab(),
-                    StatusTab(),
-                    ChatTab(),
-                    MoreTab(),
+                  children: [
+                    DriveTab(active: _tab == 0),
+                    const StatusTab(),
+                    const ChatTab(),
+                    const MoreTab(),
                   ],
                 ),
               ),

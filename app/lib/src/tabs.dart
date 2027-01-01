@@ -164,7 +164,10 @@ class ControlToggles extends StatelessWidget {
 
 // =====================================================================================================================
 class DriveTab extends StatefulWidget {
-  const DriveTab({super.key});
+  const DriveTab({super.key, this.active = true});
+
+  /// Whether this is the page on screen. The others stay built but hidden, and a hidden page loses the keyboard.
+  final bool active;
 
   @override
   State<DriveTab> createState() => _DriveTabState();
@@ -187,6 +190,17 @@ class _DriveTabState extends State<DriveTab> {
     // Keep this while the element is active; Provider lookups are not allowed
     // from dispose.
     _appState = context.read<AppState>();
+  }
+
+  @override
+  void didUpdateWidget(DriveTab old) {
+    super.didUpdateWidget(old);
+    if (!widget.active || old.active) return;
+    // `autofocus` only works the first time, so ask for the keyboard whenever the page comes back. After this frame,
+    // because until then it still counts as hidden and may not have it.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.active) _focus.requestFocus();
+    });
   }
 
   @override
@@ -300,48 +314,59 @@ class _DriveTabState extends State<DriveTab> {
         // unaffected by focus, so tapping another control mid-drag must not stop it.
         if (!hasFocus && _keys.isNotEmpty) _stopDriving();
       },
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, _bottomRoom),
-        children: [
-          const BluetoothPanel(),
-          if (client != null) MjpegView(key: ValueKey(client), client: client),
-          const SizedBox(height: 12),
-          Center(
-            child: Joystick(key: ValueKey(_stickEpoch), onChanged: _setStick),
-          ),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const Text('Slow'),
-              Switch(value: _slow, onChanged: (v) => setState(() => _slow = v)),
-            ],
-          ),
-          Center(
-            child: Text(
-              !s.may('drive')
-                  ? "Driving isn't allowed for you on this Bob (ask the owner). The emergency stop still works."
-                  : trouble == DriveTrouble.slow
-                  ? 'The connection is too slow to drive safely, so ${s.profile?.name ?? 'Bob'} is ignoring some of your driving. Try getting closer to the Wi-Fi.'
-                  : trouble == DriveTrouble.update
-                  ? '${s.profile?.name ?? 'Bob'} needs a newer version of this app before you can drive.'
-                  : desktop
-                  ? 'Drag the stick, or use W A S D / arrow keys. Space is the emergency stop.'
-                  : 'Drag the stick to drive. He stops when you let go.',
-              key: const Key('drive-hint'),
-              style: TextStyle(
-                color: trouble == DriveTrouble.none
-                    ? Theme.of(context).colorScheme.onSurfaceVariant
-                    : Theme.of(context).colorScheme.error,
-                fontSize: 12,
-              ),
-              textAlign: TextAlign.center,
+      // A click anywhere on the page gives it the keyboard.
+      child: Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: (_) {
+          if (!_focus.hasPrimaryFocus) _focus.requestFocus();
+        },
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, _bottomRoom),
+          children: [
+            const BluetoothPanel(),
+            if (client != null)
+              MjpegView(key: ValueKey(client), client: client),
+            const SizedBox(height: 12),
+            Center(
+              child: Joystick(key: ValueKey(_stickEpoch), onChanged: _setStick),
             ),
-          ),
-          const SizedBox(height: 12),
-          const ControlToggles(),
-          const SizedBox(height: 12),
-          const SelfDriveCard(),
-        ],
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Text('Slow'),
+                Switch(
+                  value: _slow,
+                  onChanged: (v) => setState(() => _slow = v),
+                ),
+              ],
+            ),
+            Center(
+              child: Text(
+                !s.may('drive')
+                    ? "Driving isn't allowed for you on this Bob (ask the owner). The emergency stop still works."
+                    : trouble == DriveTrouble.slow
+                    ? 'The connection is too slow to drive safely, so ${s.profile?.name ?? 'Bob'} is ignoring some of your driving. Try getting closer to the Wi-Fi.'
+                    : trouble == DriveTrouble.update
+                    ? '${s.profile?.name ?? 'Bob'} needs a newer version of this app before you can drive.'
+                    : desktop
+                    ? 'Drag the stick, or use W A S D / arrow keys. Space is the emergency stop.'
+                    : 'Drag the stick to drive. He stops when you let go.',
+                key: const Key('drive-hint'),
+                style: TextStyle(
+                  color: trouble == DriveTrouble.none
+                      ? Theme.of(context).colorScheme.onSurfaceVariant
+                      : Theme.of(context).colorScheme.error,
+                  fontSize: 12,
+                ),
+                textAlign: TextAlign.center,
+              ),
+            ),
+            const SizedBox(height: 12),
+            const ControlToggles(),
+            const SizedBox(height: 12),
+            const SelfDriveCard(),
+          ],
+        ),
       ),
     );
   }
