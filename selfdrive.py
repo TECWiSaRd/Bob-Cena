@@ -12,6 +12,7 @@ the owner put `steer = true` under [selfdrive] in his settings, and only for as 
 app shows what is said, and drive recordings keep it, so it can be compared with how a person drove. (Tests check all of that.)"""
 from __future__ import annotations
 
+import json
 import logging
 import math
 import threading
@@ -62,6 +63,7 @@ class SelfDrive:
         self._trail: deque[str] = deque(maxlen=60)      # how he steered in this press, for the log
         self._noted = None                       # when the picture was taken that was written there last
         self.stopped = ""                        # why he last stopped by himself
+        self.drives = 0                          # memory knows the route from this many recordings (0 = it hasn't looked yet)
         self.memory = Memory(self, picture, wheels, fov, clock) if picture and wheels else None
 
     @property
@@ -105,6 +107,7 @@ class SelfDrive:
         self.let_go("the route was changed")
         with self._lock:
             self.route, self._pictures, self._way, self._last, self.stopped = name, pictures, (name, folder, rows), None, ""
+            self.drives = 0
         if self.checker is not None and self.model == "memory":
             self.checker.ask(name)
         return None
@@ -309,6 +312,15 @@ class SelfDrive:
         except OSError:
             return []
 
+    def others(self, route: str) -> list[str]:
+        """Finished recordings that aren't this route."""
+        def finished(name):
+            try:
+                return "ended" in json.loads((self.recordings / name / "info.json").read_text())
+            except (OSError, ValueError, TypeError):
+                return False
+        return [n for n in self._names() if n != route and finished(n)]
+
     def _checks(self) -> dict:
         """For the app: which drives make a good route, and what is wrong with the chosen one."""
         c = self.checker
@@ -323,7 +335,7 @@ class SelfDrive:
         s = self.current()
         own = self.model == "memory"
         return {"on": self.on, "model": self.model, "models": MODELS, "route": self.route, "routes": self.recorded(),
-                "connected": own or self.connected(), "steer": self.may_steer(), "holding": self.holding(), "stopped": self.stopped,
+                "connected": own or self.connected(), "steer": self.may_steer(), "drives": self.drives if own and self.on else 0, "holding": self.holding(), "stopped": self.stopped,
                 "note": (self.note or "waiting for a picture") if own and s is None else "", **self._checks(),
                 "suggestion": None if s is None else {**s, "words": words(s)}}
 
@@ -331,6 +343,8 @@ class SelfDrive:
         own, s = self.model == "memory", self.current()
         driver = "" if own else f"; {self._driver} is connected" if self.connected() else "; no driving computer is connected (manual 37)"
         now = ("OFF" if not self.on else "ON") + f"; model {MODELS[self.model]}; route {self.route or 'not chosen'}{driver}"
+        if own and self.on and self.drives > 1:
+            now += f", which he knows from {self.drives} drives"
         if s is not None:
             now += f"\n  {MODELS[s['model']]} says: {words(s)} (picture {s['at']} of {s['of']}, {s['ms']} ms)"
         elif self.on and own:
@@ -342,6 +356,7 @@ class SelfDrive:
 class Memory:
     """Looks through Bob's own camera and compares it with the pictures of the route, five times a second while that is switched on."""
     RATE = 5.0
+    LOOK_AT = 12                                 # so many of the newest other recordings are tried
 
     def __init__(self, sd: SelfDrive, picture, wheels, fov: float, clock=time.monotonic):
         self.sd, self._picture, self._wheels, self.fov, self._clock = sd, picture, wheels, fov, clock
@@ -397,7 +412,9 @@ class Memory:
             route = retrace.Route.read(eye, folder, rows, least)
             self._floor = self._floor or retrace.Floor(route.floor)
             self.guide = retrace.Retracer(eye, route, retrace.Wheels(least, cap), self._floor)
-            self._name = name
+            self._name, self.sd.drives = name, 1
+            if self.sd.cfg.extra_drives > 0:
+                threading.Thread(target=self._learn_more, args=(name, route, len(rows), least), name="self-drive-learn", daemon=True).start()
             return True
         guide, taken, began = self.guide, self._clock(), time.perf_counter()     # (the time from before the picture: never younger than it looks)
         jpeg = self._picture()
@@ -415,6 +432,41 @@ class Memory:
                     "beside": round(float(guide.beside), 1), "grip": round(float(guide.floor.grip)), "pull": round(float(guide.floor.pull), 1), "ms": round(1000 * (time.perf_counter() - began)), "taken": taken,
                     "steer": lambda cap: tuple(map(float, retrace.Wheels(least, cap).steer(pace, difference)))})
         return True
+
+    def _learn_more(self, name: str, route, pictures: int, least: float) -> None:
+        """Looks through his other recordings for drives along the same way, newest first: from those he knows the places from a little beside the line.
+        Beside the real work, and not while somebody lets him drive: then every moment counts."""
+        from driver import retrace
+        eye = retrace.Eye(self.fov)
+        wanted = lambda: not self._quit.is_set() and self.guide is not None and self.guide.route is route
+
+        def drive(folder, rows):
+            for before, row in zip(rows[:1] + rows, rows):
+                while wanted() and self.sd.holding():
+                    self._quit.wait(0.2)
+                if not wanted():
+                    return
+                yield (folder / row["file"]).read_bytes(), min(max(row["t"] - before["t"], 0.0), 0.5), row["left"], row["right"]
+                self._quit.wait(0.01)
+        used = []
+        for other in sorted(self.sd.others(name), reverse=True)[:self.LOOK_AT]:
+            if len(used) >= self.sd.cfg.extra_drives or not wanted():
+                break
+            folder = self.sd.recordings / other
+            try:
+                rows = routes.forward(routes.usable(folder))
+                if not pictures / 2 <= len(rows) <= pictures * 2 or abs(routes.notes(folder).get("fov_deg", self.fov) - self.fov) > 0.5:
+                    continue                                             # much shorter or longer, or another camera
+                seen = route.learn_from(eye, drive(folder, rows), retrace.Wheels(least, rows[0]["cap"]))
+            except (OSError, ValueError) as e:                           # (somebody may delete it meanwhile)
+                log.info("SELF-DRIVE can't learn from %s: %s", other, e)
+                continue
+            if seen and wanted():
+                route.more = route.more + seen                           # (a new list: step() may be reading the old one)
+                used.append(other)
+                self.sd.drives = 1 + len(used)
+        if wanted():
+            log.info("SELF-DRIVE knows this way from %d drive%s%s", 1 + len(used), "s" * bool(used), f" (also {', '.join(used)})" if used else "")
 
 
 def words(s: dict) -> str:

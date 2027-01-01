@@ -281,6 +281,7 @@ See [manual 37](37-self-driving.md).
 | `steer` | false | with `"memory"`: he really drives, for as long as somebody holds the button in the app and stays next to him |
 | `pace` | 0.6 | how fast then, as a part of the speed cap (0.2 to 1) |
 | `expire_s` | 0.8 | what was said counts for this many seconds after its picture was taken |
+| `extra_drives` | 4 | `"memory"` also learns from this many other recordings of the same way, so he knows it from a little beside the line too (0 = none) |
 
 ## `[index]`: search index
 

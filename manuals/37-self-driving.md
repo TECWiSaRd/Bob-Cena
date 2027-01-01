@@ -65,6 +65,20 @@ The same from the console, except the button:
 /selfdrive check                       is it a good route? (or: /selfdrive check 2026-12-20_101500)
 ```
 
+## Several drives along the same way
+
+With one recording he knows the way only from close to the line you drove. So record the same way two or three times more: once again along the middle, once
+about 2 to 3 inches further left, and once as much further right. Start at the same tape mark each time, a little to the side of it.
+
+Then choose the drive down the middle as the route and switch him on. He looks through his newest recordings by himself and uses those that go the same way.
+That takes him a few seconds for each; the app then says "He knows this way from 3 drives", and his log names them. Drives that went another way are left alone.
+
+- He still follows the drive you chose. The others only help him to know where he is.
+- Something that stood in the way in one of the other drives still counts as new, and he stops for it.
+- Much further to the side than 3 inches is no use: he can't tell well enough how far beside the line that was, so he leaves it out.
+- In simulation, starting 5 inches beside the line, he reached the end 31 times of 36 with three drives, and 25 times of 36 with one.
+- `extra_drives` in `[selfdrive]` is how many he may use (4; 0 = only the route itself).
+
 ## Is it a good route?
 
 After every recording Bob looks through his pictures and tells you if the drive would make a good route. It takes him about a fifth of the time you

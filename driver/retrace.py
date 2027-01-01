@@ -145,16 +145,57 @@ class Eye:
         return total
 
 
+@dataclass
+class Seen:
+    """A picture from another drive along the same way: where on the route it was taken, which way he faced, and how far beside the line (cm)."""
+    view: View
+    place: float
+    heading: float
+    beside: float
+
+
 class Route:
     """A recorded drive to go along again: views of the way, which way he faced at each (degrees, more = further left), when, and how hard the
     wheels were pushed."""
 
+    GAUGED = 0.8
+
     def __init__(self, views: list[View], heading, seconds, power):
+        self.more: list[Seen] = []                                            # from other drives: they help to know the place, never what belongs there
         self.views, self.floor = views, None                                  # `floor`: (grip, pull) as this drive showed them, if it did
         self.heading, self.seconds, self.power = (np.asarray(a, float) for a in (heading, seconds, power))
 
     def __len__(self) -> int:
         return len(self.views)
+
+    def facing(self, place: float) -> float:
+        return float(np.interp(place, np.arange(len(self)), self.heading))
+
+    def around(self, place: float, back: float, on: float, most: int = 12):
+        """(views, their places, their headings, which of `more` or None) from `back` before a place to `on` after it."""
+        low, high = max(0, int(place) - int(back)), min(len(self), int(place) + int(on) + 1)
+        near = sorted((s for s in self.more if low <= s.place <= high - 1), key=lambda s: abs(s.place - place))[:most]
+        return ([*self.views[low:high], *(s.view for s in near)], np.array([*range(low, high), *(s.place for s in near)], float),
+                np.array([*self.heading[low:high], *(s.heading for s in near)]), [None] * (high - low) + near)
+
+    def learn_from(self, eye: Eye, pictures, wheels: "Wheels", every: float = 0.5) -> list[Seen]:
+        """What another drive adds: `pictures` gives (JPEG, seconds since the one before, left, right). Empty if it went another way: he must have known
+        where he was for most of it, on most of this route. Doesn't change the route: put the answer into `more`."""
+        alone = Route(self.views, self.heading, self.seconds, self.power)
+        alone.floor = self.floor
+        guide, out, now, since, known, count = Retracer(eye, alone, wheels), [], 0.0, every, 0, 0
+        for jpeg, gap, left, right in pictures:
+            now, since, count = now + gap, since + gap, count + 1
+            if not guide.see(jpeg, now, left, right) or not guide.found or guide.alike < Retracer.FOUND:
+                if count >= 25 and known < 0.3 * count:
+                    return []                                                 # (another way: no need to look at all of it)
+                continue
+            known += 1
+            if since >= every - 1e-6 and guide.gauged >= Route.GAUGED:        # (taken for the line itself, a drive beside it would lead him past it)
+                view, since = guide._past[-1][1], 0.0
+                out.append(Seen(View(view.flat, view.waves, view.sums, view.detail, view.light), guide.at, self.facing(guide.at) + guide.off, guide.beside))
+        long = bool(out) and max(s.place for s in out) - min(s.place for s in out) >= 0.5 * (len(self) - 1)
+        return out if long and known >= 0.6 * count else []
 
     @classmethod
     def load(cls, eye: Eye, pictures, every: float = 0.5, tell=None) -> "Route":
@@ -293,7 +334,7 @@ class Retracer:
     AGREE = 3                                                                 # pictures in a row that must say the same thing
     DOUBT_S = 0.8                                                             # unsure for longer than this: lost
     BACK, ON = 3, 7                                                           # route pictures to look at, behind and ahead of where he was
-    AHEAD_S = 1.2                                                             # steer for where the route is this much further on
+    AHEAD_S = 0.9                                                             # steer for where the route is this much further on
     HASTE = 0.6                                                               # how fast he turns back when he points the wrong way (a second)
     LATE_S = 0.3                                                              # until what he decides now has an effect: he steers for where he faces then
     FASTEST = 35.0                                                            # never asks for a quicker turn than this (degrees a second)
@@ -308,6 +349,7 @@ class Retracer:
         self.at, self.found = 0.0, False
         self.off = self.beside = self.alike = 0.0      # degrees turned to the left of the route, cm to the left of its line, how alike the place looks
         self.blocked = self.stuck = self.bare = False
+        self.gauged = 0.0                              # how well `beside` is measured: 1 = in each of the last pictures, 0 = it is only a guess
         self._turning = 0.0                            # how fast he is turning by now, as far as he knows (degrees a second)
         self._strange = 0
         self._guesses: list[int] = []
@@ -351,49 +393,62 @@ class Retracer:
             if self.bare:
                 self.alike, self.blocked, self._strange, self._guesses = 0.0, False, 0, []
                 return
-            off, alike, _ = self.eye.find(view, route.views)
-            best, early = int(np.argmax(alike)), int(np.argmax(alike[:n // 2]))
-            if best >= n - 4 and alike[early] > max(self.FOUND, alike[best] - 0.2):
+            more = route.more
+            places = np.array([*range(n), *(s.place for s in more)], float)
+            off, alike, _ = self.eye.find(view, [*route.views, *(s.view for s in more)])
+            best, early = int(np.argmax(alike)), int(np.argmax(np.where(places < n // 2, alike, -1.0)))
+            if places[best] >= n - 4 and alike[early] > max(self.FOUND, alike[best] - 0.2):
                 best = early                                                  # a round trip, where both ends fit: he is at the beginning
             self.alike, self.blocked, self._strange = float(alike[best]), False, 0
-            self._guesses = (self._guesses + [best])[-self.AGREE:] if self.alike >= self.FOUND else []
+            self._guesses = (self._guesses + [float(places[best])])[-self.AGREE:] if self.alike >= self.FOUND else []
             if len(self._guesses) == self.AGREE and max(self._guesses) - min(self._guesses) <= 3:
-                self.found, self.at, self.off, self.beside, self._sure_at, self._guesses = True, float(best), float(off[best]), 0.0, now, []
+                self.found, self.at, self._sure_at, self._guesses = True, float(places[best]), now, []
+                faced = route.heading[best] if best < n else more[best - n].heading
+                self.off, self.beside = float(faced + off[best]) - route.facing(self.at), 0.0 if best < n else more[best - n].beside
             return
-        faces = lambda: float(np.interp(self.at, np.arange(n), route.heading))
+        faces = lambda: route.facing(self.at)
         facing = self.off + faces() + swung
         i = min(n - 2, int(self.at))                                          # first go by the wheels: about how far they have taken him
         self.at = min(n - 1.0, self.at + pushed / max(0.2, route.power[i]) / max(0.05, route.seconds[i + 1] - route.seconds[i]))
-        low, high = max(0, int(self.at) - self.BACK), min(n, int(self.at) + self.ON + 1)
-        off, alike, fits = self.eye.find(view, route.views[low:high])
-        best = int(np.argmax(alike - 0.01 * np.abs(np.arange(low, high) - self.at)))
+        views, places, headings, others = route.around(self.at, self.BACK, self.ON)
+        off, alike, fits = self.eye.find(view, views)
+        best = int(np.argmax(alike - 0.01 * np.abs(places - self.at)))
+        mine = sum(s is None for s in others)                                 # so many are the route's own
         self.alike = 0.0 if self.bare else float(alike[best])
         if self.alike < self.SURE:
             self.found = now - self._sure_at <= self.DOUBT_S
             self.off = facing - faces()                                       # (until then he still knows how he has turned himself)
             return
-        self._sure_at, place = now, float(low + best)
-        if 0 < best < high - low - 1:                                         # between two pictures: where the curve through these three is highest
+        self._sure_at, place = now, float(places[best])
+        if 0 < best < mine - 1:                                               # between two pictures: where the curve through these three is highest
             a, b, c = alike[best - 1], alike[best], alike[best + 1]
             if a - 2 * b + c < 0:
                 place += 0.5 * (a - c) / (a - 2 * b + c)
         self.at += max(-1.0, min(1.0, 0.5 * (place - self.at)))
-        facing = float(route.heading[low + best] + off[best])
+        facing = float(headings[best] + off[best])
         self.off = facing - faces()
-        self._beside(fits[best], route.views[low + best])
-        near = range(max(0, low + best - 1), min(n, low + best + 4))
+        own = int(np.argmax(alike[:mine] - 0.01 * np.abs(places[:mine] - self.at)))      # the line he follows is the route's own, so that one goes first
+        if others[best] is None or alike[own] >= self.SURE:
+            self._beside(fits[own], views[own])
+        else:
+            self._beside(fits[best], views[best], others[best].beside)
+        here = int(places[best]) if others[best] is None else int(round(place))
+        near = range(max(0, here - 1), min(n, here + 4))                      # what belongs here, only the route itself says: in another drive there may
+        # have been a chair in his way, and he was driven around it
         new = self.eye.news(view, [route.views[k] for k in near], [facing - route.heading[k] for k in near])
         odd = new > self.NEW and abs(self.beside) < self.ASIDE                # (from far beside the way, near things look new anyway)
         self._strange = min(self.AGREE, self._strange + 1) if odd else max(0, self._strange - 1)
         self.blocked = self._strange >= self.AGREE or (self.blocked and self._strange > 0)
 
-    def _beside(self, view: View, there: View) -> None:
+    def _beside(self, view: View, there: View, already: float = 0.0) -> None:
         (far,), _ = self.eye.compare(view, [there], FAR)
         (near,), (alike,) = self.eye.compare(view, [there], NEAR)
         if alike > self.FOUND and abs(near - far) < 12:
-            self.beside += 0.2 * ((near - far) / self.PER_CM - self.beside)
+            self.beside += 0.2 * (already + (near - far) / self.PER_CM - self.beside)
+            self.gauged = min(1.0, self.gauged + 0.2)
         else:
-            self.beside *= 0.95                                               # nothing near to go by
+            self.beside += 0.05 * (already - self.beside)                     # nothing near to go by
+            self.gauged = max(0.0, self.gauged - 0.2)
 
     @property
     def arrived(self) -> bool:

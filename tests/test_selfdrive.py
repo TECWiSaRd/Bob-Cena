@@ -738,6 +738,54 @@ class InTheMadeUpRoom(Case):
         self.robot.room = Room(seed=5)
         self.assertEqual(self.hold(), selfdrive.WHY["lost"])
 
+    def test_he_learns_from_his_other_drives_along_the_same_way(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder, done = Path(tmp), {"ended": "stopped by app:adam", "fov_deg": FOV}
+            for name, room, notes, kw in ((ROUTE, self.room, done, {}), ("2026-12-20_110000", self.room, done, dict(x=8)), ("2026-12-20_110100", Room(seed=6), done, {}),
+                                          ("2026-12-20_110200", self.room, {"fov_deg": FOV}, {}),                     # (still being recorded)
+                                          ("2026-12-20_110300", self.room, {**done, "fov_deg": 60.0}, {}), ("2026-12-20_110400", self.room, done, dict(x=-8))):
+                drive_by_hand(room, folder, name, **kw)
+                (folder / name / "info.json").write_text(json.dumps(notes))
+
+            def learn(**cfg):
+                sd = SelfDrive(config.SelfDriveConfig(enabled=True, **cfg), folder, picture=Robot(self.room).picture, wheels=lambda: (0.0, 0.0, LEAST, 0.8), fov=FOV)
+                sd.set_route(ROUTE)
+                sd.memory.begin = lambda: None
+                sd.start()
+                sd.memory.step()
+                for t in threading.enumerate():
+                    if t.name == "self-drive-learn":
+                        t.join(30)
+                return sd
+            with self.assertLogs("bob.selfdrive", "INFO") as logs:
+                sd = learn()
+            self.assertEqual(sd.status()["drives"], 3)
+            self.assertIn("knows from 3 drives", sd.describe())
+            self.assertIn("(also 2026-12-20_110400, 2026-12-20_110000)", logs.output[-1])
+            sd.stop()
+            self.assertEqual(sd.status()["drives"], 0)
+            self.assertEqual(learn(extra_drives=1).drives, 2)
+            sd = learn(extra_drives=0)
+            self.assertEqual((sd.drives, sd.memory.guide.route.more), (1, []))
+
+    def test_he_doesnt_learn_while_somebody_lets_him_drive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in (ROUTE, "2026-12-20_110000"):
+                drive_by_hand(self.room, Path(tmp), name)
+                (Path(tmp) / name / "info.json").write_text('{"ended": "x"}')
+            sd = SelfDrive(config.SelfDriveConfig(enabled=True), Path(tmp), picture=Robot(self.room).picture, wheels=lambda: (0.0, 0.0, LEAST, 0.8), fov=FOV)
+            held = [True]
+            sd.holding, sd.memory.begin = lambda: held[0], lambda: None
+            sd.set_route(ROUTE)
+            sd.start()
+            sd.memory.step()
+            time.sleep(0.5)
+            self.assertEqual(sd.drives, 1)
+            thread = next(t for t in threading.enumerate() if t.name == "self-drive-learn")
+            held[0] = False
+            thread.join(30)
+            self.assertEqual(sd.drives, 2)
+
     def test_the_thread_that_does_the_looking(self):
         robot, broken = Robot(self.room), [False]
 

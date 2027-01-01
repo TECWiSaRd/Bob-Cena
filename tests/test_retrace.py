@@ -162,6 +162,78 @@ class InTheRoom(unittest.TestCase):
         self.assertEqual(guide.pace(0.3), 0.3)
         self.assertGreaterEqual(guide.pace(0.0), 0.2)
 
+    # ---- more than one drive along the same way
+    def lanes(self, thing=None, asides=(-7, 7)):
+        """A route of its own, and what he learns from drives beside it. `thing` stood in the room during those."""
+        with tempfile.TemporaryDirectory() as tmp:
+            went = drive_by_hand(self.room, tmp, NAME, grip=100)
+            folder = Path(tmp) / NAME
+            route = Route.read(self.eye, folder, routes.forward(routes.read_frames(folder)), LEAST)
+            self.room.thing = thing
+            for i, x in enumerate(asides):
+                drive_by_hand(self.room, tmp, f"other{i}", grip=100, x=x)
+                route.more += route.learn_from(self.eye, self.pictures(Path(tmp) / f"other{i}"), Wheels(LEAST, 0.8))
+            self.room.thing = None
+        return went, route
+
+    @staticmethod
+    def pictures(folder):
+        rows = routes.forward(routes.read_frames(folder))
+        return [((folder / b["file"]).read_bytes(), b["t"] - a["t"], b["left"], b["right"]) for a, b in zip(rows[:1] + rows, rows)]
+
+    def go(self, route, went, **start):
+        """(why he stopped, how far from the way he is then, the robot)"""
+        guide, bob = Retracer(self.eye, route, Wheels(LEAST, 0.8)), Robot(self.room, grip=100, **start)
+        for _ in range(200):
+            guide.see(bob.picture(), bob.t, *(bob.wheels if bob.moving else (0.0, 0.0)))
+            left, right = guide.steer(guide.pace(0.6))
+            if left or right:
+                bob.drive(left, right, 0.4)
+            elif guide.found or bob.t > 4:
+                break
+            for _ in range(4):
+                bob.pass_time(0.05)
+        return guide.trouble, off_the_way(went, bob.x, bob.z), bob
+
+    def test_from_several_drives_he_knows_the_way_from_further_beside_it(self):
+        went, route = self.lanes()
+        self.assertGreater(len(route.more), len(route) // 2)
+        self.assertLess(min(s.beside for s in route.more), -1)
+        self.assertGreater(max(s.beside for s in route.more), 1)
+        more, ends = route.more, {}
+        for drives in (1, 3):
+            route.more = more if drives == 3 else []
+            ends[drives] = [self.go(route, went, x=x) for x in (-16, -12, 0, 12, 16)]
+        good = {n: sum(why == "end" for why, _, _ in e) for n, e in ends.items()}
+        self.assertGreater(good[3], good[1])
+        self.assertLess(ends[3][2][1], 3)                                     # and he still follows the chosen drive, not the others
+
+    def test_a_drive_is_not_taken_for_the_line_when_he_cant_tell_how_far_beside_it_was(self):
+        """Or he would drive beside the line, sure that he is on it, and brush what stands next to it."""
+        _, route = self.lanes(asides=(-14, 14))
+        self.assertLess(len(route.more), len(route) / 2)
+
+    def test_what_stood_there_in_another_drive_is_still_in_the_way(self):
+        went = drive = None
+        with tempfile.TemporaryDirectory() as tmp:
+            went = drive_by_hand(self.room, tmp, NAME, grip=100)
+        drive = (went[35][0], went[35][1] + 12, 18, 25, 220.0)
+        went, route = self.lanes(thing=drive, asides=(-10, 10, 0))
+        self.room.thing = drive
+        for x in (-6, 0, 6):
+            why, _, bob = self.go(route, went, x=x)
+            self.assertIn(why, ("blocked", "lost"), x)
+            self.assertLess(bob.z, drive[1] - 3, x)
+
+    def test_a_drive_that_went_another_way_teaches_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drive_by_hand(Room(seed=4), tmp, "elsewhere")
+            drive_by_hand(self.room, tmp, "turned", wanted=lambda t: -40 * min(1.0, t / 3))
+            drive_by_hand(self.room, tmp, "short", seconds=3)
+            for name in ("elsewhere", "turned", "short"):
+                self.assertEqual(self.route.learn_from(self.eye, self.pictures(Path(tmp) / name), Wheels(LEAST, 0.8)), [], name)
+        self.assertEqual(self.route.more, [])
+
     # ---- stopping by himself
     def test_he_stops_before_something_new(self):
         for wide, tall, shade in ((14, 20, 220), (14, 40, 30), (30, 60, 40), (40, 120, 120), (90, 200, 200)):     # (cm; the last one is a closed door)

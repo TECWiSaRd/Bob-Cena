@@ -95,6 +95,22 @@ Future<(AppState, _Bob)> start(
 }
 
 void main() {
+  testWidgets('says how many drives he knows the way from', (t) async {
+    for (final (n, shown) in [
+      (0, false),
+      (1, false),
+      (3, true),
+      (null, false),
+    ]) {
+      await start(t, letsHim({'drives': n}));
+      expect(
+        find.text('He knows this way from 3 drives.'),
+        shown ? findsOneWidget : findsNothing,
+      );
+      await t.pumpWidget(const SizedBox());
+    }
+  });
+
   testWidgets('one tap switches between GNM and ViNT, while it runs', (
     t,
   ) async {

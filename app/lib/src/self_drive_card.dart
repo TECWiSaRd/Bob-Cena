@@ -131,6 +131,12 @@ class SelfDriveCard extends StatelessWidget {
                   },
                 ),
               if (sd['check'] case final Map<dynamic, dynamic> c) _Check(c),
+              if (sd['drives'] case final num n when n > 1)
+                Text(
+                  'He knows this way from $n drives.',
+                  key: const Key('self-drive-drives'),
+                  style: const TextStyle(fontSize: 12),
+                ),
             ],
             if (on) ...[const SizedBox(height: 8), _Now(sd, models[model])],
             if (on && steer && s.may('drive')) ...[
